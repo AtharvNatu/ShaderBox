@@ -1,0 +1,24 @@
+{
+    "name": "abyss-hadal-webgpu",
+    "version": "0.1.0",
+    "description": "WebGPU Abyss Recreation",
+    "author": "AtharvNatu",
+    "type": "module",
+    "scripts": {
+        "start": "npm run dev",
+        "dev": "vite",
+        "build": "tsc && vite build",
+        "preview": "vite preview",
+        "typecheck": "tsc --noEmit"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.6",
+        "@webgpu/types": "^0.1.69",
+        "typescript": "^5.7.0",
+        "vite": "^8.3.7"
+    },
+    "dependencies": {
+        "gl-matrix": "^3.4.4",
+        "@mori2003/jsimgui": "^0.14.0"
+    }
+}
