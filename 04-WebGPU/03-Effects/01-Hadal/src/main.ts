@@ -3,7 +3,7 @@ import { mat4 } from "gl-matrix";
 import { Shaders } from "./utils/ShaderImporter.js"
 import { Assets } from "./utils/AssetLoader.js"
 import { Overlay } from "./utils/Overlay.js"
-
+import { loadGltf } from "./utils/GLTF/Asset.js";
 
 //* Global Variables
 let canvas: HTMLCanvasElement;
@@ -277,6 +277,8 @@ async function initialize()
         b: 0.0,
         a: 1.0
     };
+
+    await loadGltf(Assets.submersible);
 
     //* Vertex Shader Module
     const shaderModuleDescriptor_vertexShader = 

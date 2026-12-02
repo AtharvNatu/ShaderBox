@@ -19,6 +19,8 @@
     },
     "dependencies": {
         "gl-matrix": "^3.4.4",
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
         "@mori2003/jsimgui": "^0.14.0"
     }
 }
