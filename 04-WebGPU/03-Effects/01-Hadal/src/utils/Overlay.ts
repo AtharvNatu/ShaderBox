@@ -104,6 +104,11 @@ export class Overlay
         return this.bInitialized && ImGui.GetIO().WantCaptureKeyboard;
     }
 
+    public wantCaptureMouse()
+    {
+        return this.bInitialized && ImGui.GetIO().WantCaptureMouse;
+    }
+
     //! Performance Stats
     public showPerformanceStats()
     {
@@ -225,7 +230,7 @@ export class Overlay
         ImGuiImplWeb.BeginRender();
 
         ImGui.SetNextWindowPos(new ImVec2(10.0, 10.0), ImGuiCond.FirstUseEver);
-        ImGui.Begin("WebGPU : ImGui Overlay");
+        ImGui.Begin("VkSemaphore: Abyss");
         {
             if (this.bShowPerformanceStats && ImGui.CollapsingHeader("Performance", ImGuiTreeNodeFlags.DefaultOpen))
                 this.drawPerformanceStats();

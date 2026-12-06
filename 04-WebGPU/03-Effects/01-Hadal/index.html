@@ -8,7 +8,17 @@
         <link rel="icon" type="image/x-icon" href="/assets/images/Arch.ico">
         <title>Abyss Hadal</title>
         <style>
-            canvas:focus { outline: none; }
+            html, body 
+            {
+                margin: 0;
+                padding: 0;
+                overflow: hidden;
+            }
+
+            canvas 
+            {
+                display: block;
+            }
         </style>
     </head>
 
@@ -16,12 +26,12 @@
     <body>
 
         <!-- Canvas -->
-        <canvas id="ADN" width="800" height="600">
+        <canvas id="ADN">
             This Browser Does Not Support HTML5 Canvas Element
         </canvas>
 
         <!-- Script -->
-        <script type="module" src="/src/main.ts"></script>
+        <script type="module" src="/src/Main.ts"></script>
 
     </body>
 

@@ -2,7 +2,6 @@ import { Primitive, WebIO } from "@gltf-transform/core";
 import { Accessor, Document, Material, Mesh, Node, Texture, TextureInfo } from "@gltf-transform/core";
 import { KHRMaterialsEmissiveStrength, KHRMeshQuantization, KHRTextureTransform, Transform, type EmissiveStrength } from "@gltf-transform/extensions";
 import { mat4 } from 'gl-matrix';
-import { profile } from "node:console";
 
 // POSITION (3)     + 
 // NORMAL (3)       +
@@ -196,10 +195,41 @@ export interface GltfLayouts
     model: GPUBindGroupLayout;
 }
 
+export interface GltfShaderGroups 
+{
+    material: number;
+    model: number;
+}
+
 //* Global Constants
 const NO_SKIN = 0xffffffff;
 const MIN_STORAGE = 256;
 const layoutCache = new WeakMap<GPUDevice, GltfLayouts>();
+
+const MIP_SHADER = 
+`
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var linearSampler: sampler;
+
+struct Varyings
+{
+    @builtin(position) uPosition: vec4f,
+    @location(0) texcoord: vec2f
+}
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> Varyings
+{
+    let p = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+    return Varyings(vec4f(p[i], 0, 1), vec2f(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5));
+}
+
+@fragment
+fn fs(v: Varyings) -> @location(0) vec4f
+{
+    return textureSampleLevel(source, linearSampler, v.texcoord, 0);
+}
+`;
 
 //* Class Definitions
 class Indexer<T>
@@ -354,7 +384,7 @@ class Pose
         this.asset.nodes.forEach((node, i) => 
         {
             this.translation.set(node.translation, i * 3);
-            this.rotation.set(node.rotation, i * 3);
+            this.rotation.set(node.rotation, i * 4);
             this.scale.set(node.scale, i * 3);
             this.weights[i].set(node.weights);
         });
@@ -368,16 +398,23 @@ class Pose
             switch(channel.path)
             {
                 case 'translation':
-                    return sampleAnimation(channel.sampler, time, this.translation, i * 3, false);
+                    sampleAnimation(channel.sampler, time, this.translation, i * 3, false);
+                break;
+
                 case 'rotation':
-                    return sampleAnimation(channel.sampler, time, this.rotation, i * 4, true);
+                    sampleAnimation(channel.sampler, time, this.rotation, i * 4, true);
+                break;
+
                 case 'scale':
-                    return sampleAnimation(channel.sampler, time, this.scale, i * 3, false);
+                    sampleAnimation(channel.sampler, time, this.scale, i * 3, false);
+                break;    
+
                 case 'weights':
                 {
                     const out = this.weights[i];
                     if (out.length != 0)
                         sampleAnimation(channel.sampler, time, out, 0, false, out.length);
+                    break;
                 }
                     
             }
@@ -387,7 +424,6 @@ class Pose
     world(out: Float32Array): Float32Array
     {
         // Code
-        out = new Float32Array(this.asset.nodes.length * 16);
         const local = mat4.create();
         for (const i of this.asset.order)
         {
@@ -403,6 +439,267 @@ class Pose
 
         return out;
     }
+}
+
+class MipGenerator
+{
+    private readonly pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+    private readonly sampler: GPUSampler;
+    private readonly module: GPUShaderModule;
+
+    constructor(private readonly device: GPUDevice)
+    {
+        // Code
+        this.module = device.createShaderModule({
+            label: "glTF Mip Generator",
+            code: MIP_SHADER
+        });
+
+        this.sampler = device.createSampler({
+            minFilter: "linear",
+            magFilter: "linear"
+        });
+    }
+
+    private pipeline(format: GPUTextureFormat): GPURenderPipeline
+    {
+        // Code
+        let pipeline = this.pipelines.get(format);
+        if (!pipeline)
+        {
+            pipeline = this.device.createRenderPipeline({
+                label: `glTF Mip Generator ${format}`,
+                layout: "auto",
+                vertex: 
+                { 
+                    module: this.module, 
+                    entryPoint: "vs" 
+                },
+                fragment: 
+                { 
+                    module: this.module, 
+                    entryPoint: "fs", 
+                    targets: [{ format }] 
+                },
+                primitive: { topology: "triangle-list" }
+            });
+
+            this.pipelines.set(format, pipeline);
+        }
+
+        return pipeline;
+    }
+
+    generate(texture: GPUTexture, format: GPUTextureFormat)
+    {
+        // Code
+        const pipeline = this.pipeline(format);
+        const encoder = this.device.createCommandEncoder({ label: "glTF Mip Chain" });
+        const view = (mip: number) => texture.createView({
+            format,
+            baseMipLevel: mip,
+            mipLevelCount: 1
+        });
+
+        for (let i = 1; i < texture.mipLevelCount; i++)
+        {
+            const pass = encoder.beginRenderPass({
+                colorAttachments: 
+                [
+                    {
+                        view: view(i),
+                        loadOp: "clear",
+                        storeOp: "store"
+                    }
+                ]
+            });
+
+            const bindGroup = this.device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries:
+                [
+                    { binding: 0, resource: view(i - 1) },
+                    { binding: 1, resource: this.sampler }
+                ]
+            });
+
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, bindGroup);
+            pass.draw(3);
+            pass.end();
+        }
+
+        this.device.queue.submit([encoder.finish()]);
+    }
+}
+
+class TextureCache
+{
+    private readonly textures = new Map<string, Promise<GPUTexture>>();
+    private readonly samplers = new Map<string, GPUSampler>();
+    private readonly mips: MipGenerator;
+    private readonly owned: GPUTexture[] = [];
+    readonly white: GPUTexture;
+
+    constructor(private readonly device: GPUDevice, private readonly images: GltfImage[])
+    {
+        // Code
+        this.mips = new MipGenerator(device);
+        this.white = this.createTexture("glTF White", 1, 1);
+        device.queue.writeTexture(
+            { texture: this.white },
+            new Uint8Array([255, 255, 255, 255]),
+            {},
+            [1, 1]
+        );
+    }
+
+    // Image as a tetxure view
+    async view(image: number | null, srgb: boolean): Promise<GPUTextureView>
+    {
+        // Code
+        let texture: GPUTexture;
+
+        if (image === null)
+            texture = this.white;
+        else
+            texture = await this.texture(image, srgb);
+
+        return texture.createView({ format: srgb? "rgba8unorm-srgb" : "rgba8unorm" });
+    }
+
+    private texture(image: number, srgb: boolean): Promise<GPUTexture>
+    {
+        // Code
+        const key = `${image}:${srgb}`;
+        let texture = this.textures.get(key);
+        if (!texture)
+        {
+            texture = this.upload(this.images[image], srgb);
+            this.textures.set(key, texture);
+        }
+        return texture;
+    }
+
+    private async upload(image: GltfImage, srgb: boolean): Promise<GPUTexture>
+    {
+        // Code
+        const blob = new Blob([image.data], { type: image.mimeType });
+        const bitmap = await createImageBitmap(
+            blob,
+            {
+                colorSpaceConversion: "none",
+                premultiplyAlpha: "none"
+            }
+        );
+
+        try
+        {
+            const mipCount = Math.floor(Math.log2(Math.max(bitmap.width, bitmap.height))) + 1;
+            const texture = this.createTexture("glTF Image", bitmap.width, bitmap.height, mipCount);
+            this.device.queue.copyExternalImageToTexture(
+                { source: bitmap }, 
+                { texture },
+                [ bitmap.width, bitmap.height]
+            );
+
+            this.mips.generate(texture, srgb ? "rgba8unorm-srgb" : "rgba8unorm");
+            return texture;
+        }
+        finally
+        {
+            bitmap.close();
+        }
+    }
+
+    private createTexture(label: string, width: number, height: number, mipLevelCount = 1)
+    {
+        // Code
+        const descriptor: GPUTextureDescriptor = 
+        {
+            label,
+            size: [width, height],
+            mipLevelCount,
+            format: "rgba8unorm",
+            viewFormats: ["rgba8unorm-srgb"],
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT
+        };
+
+        const texture = this.device.createTexture(descriptor);
+        
+        this.owned.push(texture);
+
+        return texture;
+    }
+
+    sampler(info: GltfSamplerInfo | null): GPUSampler
+    {
+        // Code
+        let lodMaxClamp: number | undefined;
+        let maxAnisotropy = 1;
+
+        const wrap = (mode?: number): GPUAddressMode =>
+        {
+            if (mode === 33071)
+                return "clamp-to-edge";
+            else if (mode === 33648)
+                return  "mirror-repeat";
+
+            return "repeat";
+        };
+
+        const min = info?.minFilter ?? 9987;
+        const mag = info?.magFilter ?? 9729;
+        
+        let trilinear = false;
+        if (mag === 9729 && min === 9987)
+            trilinear = true;
+        if (trilinear)
+            maxAnisotropy = 8;
+
+        let magFilter: GPUFilterMode = "linear";
+        if (mag === 9728)
+            magFilter = "nearest";
+
+        let minFilter: GPUFilterMode = "linear";
+        if ([9728, 9984, 9986].includes(min))
+            minFilter = "nearest";
+
+        if (min === 9728 || min === 9729)
+            lodMaxClamp = 0;
+
+        let mipmapFilter: GPUFilterMode = "nearest";
+        if ([9986, 9987].includes(min))
+            mipmapFilter = "linear";
+
+        let samplerDescriptor: GPUSamplerDescriptor = 
+        {
+            addressModeU: wrap(info?.wrapS),
+            addressModeV: wrap(info?.wrapT),
+            magFilter,
+            minFilter,
+            mipmapFilter,
+            lodMaxClamp,
+            maxAnisotropy
+        };
+
+        const key = JSON.stringify(samplerDescriptor);
+        let sampler = this.samplers.get(key);
+        if (!sampler)
+        {
+            sampler = this.device.createSampler(samplerDescriptor);
+            this.samplers.set(key, sampler);
+        }
+
+        return sampler;
+    }
+
+    destroy()
+    {
+        // Code
+        this.owned.forEach((texture) => texture.destroy());
+    }
+
 }
 
 export class GltfModel
@@ -515,7 +812,7 @@ export class GltfModel
                         firstIndex: range.firstIndex,
                         indexCount: primitive.indices.length,
                         baseVertex: range.baseVertex,
-                        blend: asset.materials[primitive.material].alphaMode === ALPHA_MODE.BLEND;
+                        blend: asset.materials[primitive.material].alphaMode === ALPHA_MODE.BLEND
                     };
 
                     this.draws.push(draw);
@@ -682,6 +979,7 @@ export class GltfModel
 
     seek(time: number)
     {
+        // Code
         this.animationTime = this.wrap(time);
         this.evaluate();
         this.cut();
@@ -689,12 +987,277 @@ export class GltfModel
 
     update(dt: number): boolean
     {
+        // Code
         if (!this.bPlaying && !this.bMoving)
             return false;
+
         this.shiftHistory();
-        
+
+        if (this.bPlaying)
+        {
+            const animation = this.asset.animations[this.activeAnimationIndex];
+            const end = this.animationTime + dt * this.speed;
+            if (!this.loop && (end >= animation.duration || end <= 0))
+                this.bPlaying = false;
+            this.animationTime = this.wrap(end);
+            this.evaluate();
+            this.bMoving = true;
+        }
+        else
+            this.bMoving = false;
+
+        this.upload();
+        return true;
     }
 
+    private wrap(time: number): number 
+    {
+        // Code
+        const duration = this.asset.animations[this.activeAnimationIndex]?.duration ?? 0;
+        if (duration <= 0)
+            return 0;
+        if (this.loop)
+            return ((time % duration) + duration) % duration;
+        return Math.min(Math.max(time, 0), duration);
+    }
+
+    private evaluate()
+    {
+        // Code
+        this.pose.reset();
+        if (this.activeAnimationIndex >= 0)
+            this.pose.apply(this.asset.animations[this.activeAnimationIndex], this.animationTime);
+
+        this.pose.world(this.world);
+        for(let i = 0; i < this.asset.nodes.length; i++)
+            this.nodeData.set(this.world.subarray(i * 16, i * 16 + 16), i * 32);
+
+        const matrices = this.jointScratch;
+        this.asset.skins.forEach((skin, s) => 
+        {
+            jointMatrices(this.asset, s, this.world, matrices);
+            for (let i = 0; i < skin.joints.length; i++)
+                this.jointData.set(matrices.subarray(i * 16, i * 16 + 16), (this.skinOffsets[s] + i) * 32);
+        });
+
+        this.asset.nodes.forEach((node, n) => 
+        {
+            if (node.weights.length)
+                this.weightData.set(this.pose.weights[n], this.weightOffsets[n]);
+        });
+    }
+
+    private shiftHistory()
+    {
+        // Code
+        for (let i = 0; i < this.nodeData.length; i += 32)
+            this.nodeData.copyWithin(i + 16, i, i + 16);
+        for (let i = 0; i < this.jointData.length; i += 32)
+            this.jointData.copyWithin(i + 16, i, i + 16);
+
+        this.asset.nodes.forEach((node, n) => 
+        {
+            const offset = this.weightOffsets[n];
+            const count = node.weights.length;
+            this.weightData.copyWithin(offset + count, offset, offset + count);
+        });
+    }
+
+    private cut()
+    {
+        // Code
+        this.shiftHistory();
+        this.bMoving = false;
+        this.upload();
+    }
+
+    private upload()
+    {
+        // Code
+        this.device.queue.writeBuffer(this.nodeBuffer, 0, this.nodeData);
+        this.device.queue.writeBuffer(this.jointBuffer, 0, this.jointData);
+        this.device.queue.writeBuffer(this.weightBuffer, 0, this.weightData);
+        this.poseVersion++;
+    }
+
+    //* Drawing Related
+    nodeMatrix(node: number): Float32Array
+    {
+        // Code
+        return this.world.subarray(node * 16, node * 16 + 16);
+    }
+
+    drawCenter(draw: GltfDraw): [number, number, number]
+    {
+        // Code
+        const { min, max } = draw.primitive;
+        const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
+        const m = this.nodeMatrix(draw.node);
+        return [0, 1, 2].map((k) => m[k] * c[0] + m[4 + k] * c[1] + m[8 + k] * c[2] + m[12 + k]) as [number, number, number];
+    }
+
+    draw(pass: GPURenderPassEncoder, draws: readonly GltfDraw[] = this.opaque, groups: GltfShaderGroups = { material: 2, model: 3 })
+    {
+        // Code
+        pass.setVertexBuffer(0, this.vertexBuffer);
+        pass.setIndexBuffer(this.indexBuffer, "uint32");
+        pass.setBindGroup(groups.model, this.bindGroup);
+
+        let currentMaterial = -1;
+        for (const draw of draws)
+        {
+            if (draw.material !== currentMaterial)
+            {
+                pass.setBindGroup(groups.material, this.materialGroups[draw.material]);
+                currentMaterial = draw.material;
+            }
+
+            this.drawOne(pass, draw);
+        }
+    }
+
+    drawOne(pass: GPURenderPassEncoder, draw: GltfDraw)
+    {
+        // Code
+        pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.index);
+    }
+
+    destroy()
+    {
+        // Code
+        this.buffers.forEach((buffer) => buffer.destroy());
+        this.textures?.destroy();
+    }
+
+}
+
+export function gltfShaderLibrary({ material, model }: GltfShaderGroups): string {
+  return /* wgsl */ `
+const GLTF_NO_SKIN: u32 = 0xffffffffu;
+
+// Matches gltfVertexLayout. instance_index carries the draw record index.
+struct GltfVertex {
+  @location(0) position: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv0: vec2f,
+  @location(3) uv1: vec2f,
+  @location(4) color: vec4f,
+  @location(5) joints: vec4f,
+  @location(6) weights: vec4f,
+  @builtin(vertex_index) vertex: u32,
+  @builtin(instance_index) draw: u32,
+}
+
+struct GltfDraw {
+  node: u32,
+  joints: u32, // first joint matrix of the skin, or GLTF_NO_SKIN
+  morph: u32, // first morph vec4, target-major, two per vertex
+  targets: u32,
+  weights: u32, // current weights, then the previous frame's
+  firstVertex: u32,
+  vertexCount: u32,
+  pad: u32,
+}
+
+struct GltfMatrices {
+  current: mat4x4f,
+  previous: mat4x4f,
+}
+
+@group(${model}) @binding(0) var<storage, read> gltfDraws: array<GltfDraw>;
+@group(${model}) @binding(1) var<storage, read> gltfNodes: array<GltfMatrices>;
+@group(${model}) @binding(2) var<storage, read> gltfJoints: array<GltfMatrices>;
+@group(${model}) @binding(3) var<storage, read> gltfMorph: array<vec4f>;
+@group(${model}) @binding(4) var<storage, read> gltfWeights: array<f32>;
+
+struct GltfMaterial {
+  baseColor: vec4f,
+  emissive: vec4f, // rgb already scaled by KHR_materials_emissive_strength
+  factors: vec4f, // metallic, roughness, normal scale (0 without a map), occlusion strength
+  flags: vec4f, // alpha mode (0 opaque, 1 mask, 2 blend), alpha cutoff, double-sided
+  uv: array<vec4f, 10>, // per texture slot: two affine rows; row 0 w = texture coordinate set
+}
+
+@group(${material}) @binding(0) var<uniform> material: GltfMaterial;
+@group(${material}) @binding(1) var baseMap: texture_2d<f32>;
+@group(${material}) @binding(2) var baseSampler: sampler;
+@group(${material}) @binding(3) var metalMap: texture_2d<f32>;
+@group(${material}) @binding(4) var metalSampler: sampler;
+@group(${material}) @binding(5) var normalMap: texture_2d<f32>;
+@group(${material}) @binding(6) var normalSampler: sampler;
+@group(${material}) @binding(7) var aoMap: texture_2d<f32>;
+@group(${material}) @binding(8) var aoSampler: sampler;
+@group(${material}) @binding(9) var emissiveMap: texture_2d<f32>;
+@group(${material}) @binding(10) var emissiveSampler: sampler;
+
+const GLTF_BASE = 0u;
+const GLTF_METAL_ROUGH = 1u;
+const GLTF_NORMAL = 2u;
+const GLTF_OCCLUSION = 3u;
+const GLTF_EMISSIVE = 4u;
+
+// Texture coordinate of a material slot, after KHR_texture_transform.
+fn gltfUV(slot: u32, uv0: vec2f, uv1: vec2f) -> vec2f {
+  let r0 = material.uv[slot * 2u];
+  let r1 = material.uv[slot * 2u + 1u];
+  let uv = vec3f(select(uv0, uv1, r0.w > 0.5), 1.0);
+  return vec2f(dot(r0.xyz, uv), dot(r1.xyz, uv));
+}
+
+struct GltfPose {
+  world: vec3f,
+  normal: vec3f, // world space, not normalized
+  previous: vec3f, // world position in the previous frame's pose
+  // +1, or -1 when the transform mirrors geometry (so front faces swap).
+  handedness: f32,
+}
+
+fn gltfPose(v: GltfVertex) -> GltfPose {
+  let d = gltfDraws[v.draw];
+  var position = v.position;
+  var normal = v.normal;
+  var previous = v.position;
+  if (d.targets > 0u) {
+    let local = v.vertex - d.firstVertex;
+    for (var t = 0u; t < d.targets; t++) {
+      let w = gltfWeights[d.weights + t];
+      let wp = gltfWeights[d.weights + d.targets + t];
+      let base = d.morph + (t * d.vertexCount + local) * 2u;
+      let dp = gltfMorph[base].xyz;
+      position += w * dp;
+      previous += wp * dp;
+      normal += w * gltfMorph[base + 1u].xyz;
+    }
+  }
+  var m: mat4x4f;
+  var mp: mat4x4f;
+  if (d.joints == GLTF_NO_SKIN) {
+    m = gltfNodes[d.node].current;
+    mp = gltfNodes[d.node].previous;
+  } else {
+    for (var k = 0u; k < 4u; k++) {
+      let w = v.weights[k];
+      if (w > 0.0) {
+        let joint = gltfJoints[d.joints + u32(v.joints[k])];
+        m += joint.current * w;
+        mp += joint.previous * w;
+      }
+    }
+  }
+  // Cofactor matrix: the inverse transpose up to the sign and size of the determinant.
+  let a = m[0].xyz;
+  let b = m[1].xyz;
+  let c = m[2].xyz;
+  let cofactor = mat3x3f(cross(b, c), cross(c, a), cross(a, b));
+  let handedness = select(1.0, -1.0, dot(a, cofactor[0]) < 0.0);
+  return GltfPose(
+    (m * vec4f(position, 1.0)).xyz,
+    cofactor * normal * handedness,
+    (mp * vec4f(previous, 1.0)).xyz,
+    handedness,
+  );
+}
+`;
 }
 
 export async function loadGltf(device: GPUDevice, url: string | URL) 
@@ -1155,7 +1718,7 @@ function uvTransform(info: TextureInfo | null): number[]
 function normalizeNormals(vertices: Float32Array, count: number)
 {
     // Code
-    for(let i = 0; i < count; i++)
+    for (let i = 0; i < count; i++)
     {
         const offset = i * GLTF_VERTEX_SIZE + VERTEX_OFFSET.normal;
         const length = Math.hypot(vertices[offset], vertices[offset + 1], vertices[offset + 2]);
@@ -1173,7 +1736,7 @@ function faceNormals(vertices: Float32Array, count: number)
 {
     // Code
     const at = (v: number, k: number) => vertices[v * GLTF_VERTEX_SIZE + k];
-    for (let v = 0; v < count; v++)
+    for (let v = 0; v < count; v += 3)
     {
         const e1 = [0, 1, 2].map((k) => at(v + 1, k) - at(v, k));
         const e2 = [0, 1, 2].map((k) => at(v + 2, k) - at(v, k));
@@ -1205,15 +1768,14 @@ function sampleAnimation(
     // Code
     const { input, output, interpolation, stride } = sampler;
     const n = Math.min(count, stride);
+    const cubic = interpolation === 'CUBICSPLINE';
 
     const value = (k: number) => (cubic ? (3 * k + 1) * stride : k * stride);
     
     const last = input.length - 1;
     if (last === 0 || time <= input[0] || time >= input[last])
     {
-        let k = 0;
-        if (last !== 0 || time != input[0])
-            k = last;
+        const k = (last === 0 || time <= input[0]) ? 0 : last;
 
         for (let i = 0; i < n; i++)
             out[offset + i] = output[value(k) + i];
@@ -1237,8 +1799,7 @@ function sampleAnimation(
             out[offset + i] = output[value(k) + i];
         return;
     }
-
-    const cubic = interpolation === 'CUBICSPLINE';
+    
     if (cubic)
     {
         const t2 = t * t;

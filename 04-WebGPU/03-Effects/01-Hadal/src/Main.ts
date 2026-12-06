@@ -1,9 +1,9 @@
 import { mat4 } from "gl-matrix";
-
 import { Shaders } from "./utils/ShaderImporter.js"
 import { Assets } from "./utils/AssetLoader.js"
 import { Overlay } from "./utils/Overlay.js"
-import { loadGltf } from "./utils/Gltf.js";
+import { loadGltf, gltfLayouts, gltfShaderLibrary, gltfVertexLayout, type GltfModel } from "./utils/Gltf.js";
+import { degreeToRadians, Camera } from "./utils/Camera.js";
 
 //* Global Variables
 let canvas: HTMLCanvasElement;
@@ -20,44 +20,30 @@ let canvasFormat: GPUTextureFormat;
 let animationFrameId: number | null = null;
 
 let render_pipeline: GPURenderPipeline;
-let compute_pipeline: GPUComputePipeline;
-
-let buffer_position_cpu: GPUBuffer;
-let buffer_position_gpu: GPUBuffer;
-
-let buffer_hostUniform: GPUBuffer;
-
-let bindGroup_ubo: GPUBindGroup;
-let bindGroup_compute: GPUBindGroup;
-
-let perspectiveProjectionMatrix: mat4;
 let depthTexture: GPUTexture;
 
-//* Sinewave Related Variables
-let MAX_MESH_SIZE = 4096;
-let WORKGROUP_SIZE = 32;
+let buffer_ubo: GPUBuffer;
+let bindGroup_ubo: GPUBindGroup;
 
-let position_data: Float32Array<ArrayBuffer> | null = null;
-let meshSize = 256;
-let bUseCompute = false;
-let fTime = 0.0;
-
-// Layout: 56 floats
-// MVP Matrices         : 64 + 64 + 64       =  192 +
-// Color Vector         : 16                 =  16  +
-// Compute Vector       : 16                 =  16  =   224
-const uniformStaging = new Float32Array(56);
-
-const modelMatrix =  mat4.create();
 const viewMatrix =  mat4.create();
 const projectionMatrix =  mat4.create();
+const viewProjectionMatrix = mat4.create();
 
-const sineWaveColor = new Float32Array([1.0, 0.5, 0.0, 1.0]);               // Orange Color
+// viewProjection (16) + light direction(4)
+const uniformData = new Float32Array(20);
+let lastTime = 0;
 
-const uniformBufferSize = uniformStaging.byteLength;
+//! Camera
+let camera: Camera;
 
-//! overlay Related
-let overlay: Overlay | null = null;
+//! Overlay Related
+let overlay: Overlay;
+
+//! glTF Related
+let seabedModel: GltfModel;
+let stationModel: GltfModel;
+let submersibleModel: GltfModel;
+let glTFModels: GltfModel[] = [];
 
 async function main(): Promise<void>
 {
@@ -74,10 +60,21 @@ async function main(): Promise<void>
     canvas_original_width = canvas.width;
     canvas_original_height = canvas.height;
 
+    //! Camera
+    camera = new Camera();
+
     // Register Event Listeners
     window.addEventListener("keydown", keyDown, false);
-    window.addEventListener("click", mousedown, false);
+    window.addEventListener("keyup", keyUp, false);
+    window.addEventListener("blur", clearKeys, false);
     window.addEventListener("resize", resize, false);
+
+    canvas.addEventListener("pointerdown", pointerDown, false);
+    canvas.addEventListener("pointermove", pointerMove, false);
+    canvas.addEventListener("pointerup", pointerUp, false);
+    canvas.addEventListener("pointercancel", pointerUp, false);
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("contextmenu", preventContextMenu, false);
 
     //* Best practices for WebGPU during full screen mode
     document.addEventListener("fullscreenchange", onFullScreenChange);
@@ -110,60 +107,17 @@ async function main(): Promise<void>
     console.log(`Vendor : ${adapterInfo.vendor}`);
     console.log(`Architecture : ${adapterInfo.architecture}`);
     console.log(`Description : ${adapterInfo.description}`);
-    console.log(`Max Compute Invocations Per Workgroup : ${adapter.limits.maxComputeInvocationsPerWorkgroup}`);
-    console.log(`Max Workgroup Size X/Y/Z : ${adapter.limits.maxComputeWorkgroupSizeX}, ${adapter.limits.maxComputeWorkgroupSizeY}, ${adapter.limits.maxComputeWorkgroupSizeZ}`);
-    console.log(`Max Storage Buffer Binding Size : ${adapter.limits.maxStorageBufferBindingSize}`);
-    console.log(`Max Buffer Size : ${adapter.limits.maxBufferSize}`);
     console.log("---------------------------------------");
 
-    const _requiredLimits = 
-    {
-        maxComputeInvocationsPerWorkgroup: adapter.limits.maxComputeInvocationsPerWorkgroup,
-        maxComputeWorkgroupSizeX: adapter.limits.maxComputeWorkgroupSizeX,
-        maxComputeWorkgroupSizeY: adapter.limits.maxComputeWorkgroupSizeY,
-        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-        maxBufferSize: adapter.limits.maxBufferSize
-    };
-
     //* Step - 3 : Get GPU Device Object From Adapter
-    try
-    {
-        device = await adapter.requestDevice({requiredLimits: _requiredLimits});
-    }
-    catch (error) 
-    {
-        console.log("GPUDevice requestDevice(requiredLimits) Failed !!! Retrying With Defaults", error);
-        WORKGROUP_SIZE = 16;
-        MAX_MESH_SIZE = 2048;
-        device = await adapter.requestDevice();
-    }
-
+    device = await adapter.requestDevice();
     if (device == null)
     {
         console.log("Failed To Get GPU Device From Adapter !!!");
         throw Error("Failed To Get GPU Device From Adapter !!!");
     }
     else
-    {
         console.log("GPU Device Successfully Initialized");
-
-        const requiredBufferSize = MAX_MESH_SIZE * MAX_MESH_SIZE * 4 * 4;
-        if (requiredBufferSize > device.limits.maxStorageBufferBindingSize || requiredBufferSize > device.limits.maxBufferSize)
-        {
-            MAX_MESH_SIZE = 2048;
-            console.log(`MAX_MESH_SIZE Capped To ${MAX_MESH_SIZE} Due To Device Buffer Limits !`);
-        }
-
-        if (device.limits.maxComputeInvocationsPerWorkgroup < (WORKGROUP_SIZE * WORKGROUP_SIZE) ||
-            device.limits.maxComputeWorkgroupSizeX < WORKGROUP_SIZE ||
-            device.limits.maxComputeWorkgroupSizeY < WORKGROUP_SIZE)
-        {
-            WORKGROUP_SIZE = 16;
-            console.log(`WORKGROUP_SIZE Capped To ${WORKGROUP_SIZE} Due To Device Compute Limits !`);
-        }
-
-        console.log(`WORKGROUP_SIZE = ${WORKGROUP_SIZE}, MAX_MESH_SIZE = ${MAX_MESH_SIZE}`);
-    }
         
     //* Step - 4 : Listener To Handle Lost Devices
     device.addEventListener("uncapturederror", onUncapturedError);
@@ -203,9 +157,7 @@ function onDeviceLost(info: GPUDeviceLostInfo)
         animationFrameId = null;
     }
 
-    overlay?.destroy();
-
-    position_data = null;
+    overlay.destroy();
 }
 
 function toggleFullScreen()
@@ -278,133 +230,59 @@ async function initialize()
         a: 1.0
     };
 
-    await loadGltf(device, Assets.submersible);
+    submersibleModel = await loadGltf(device, Assets.submersible);
+    stationModel = await loadGltf(device, Assets.station);
+    seabedModel = await loadGltf(device, Assets.seabed);
+    
+    glTFModels = [ submersibleModel, stationModel, seabedModel ];
 
-    //* Vertex Shader Module
-    const shaderModuleDescriptor_vertexShader = 
-    {
-        code: Shaders.vertWGSL
-    };
+    if (submersibleModel.animations.length > 0)
+        submersibleModel.play(0, { loop: true });
 
-    const shaderModule_vertexShader = device.createShaderModule(shaderModuleDescriptor_vertexShader);
-    if (shaderModule_vertexShader == null)
-    {
-        console.log("Failed To Create Vertex Shader Module !!!");
-        throw Error("Failed To Create Vertex Shader Module !!!");
-    }
-    else
-        console.log("Vertex Shader Module Successfully Created");
+    // Shader Module: glTF Library (material = group 1, model = group 2) + Model Shader
+    const shaderModule = device.createShaderModule({
+        label: "Model Shader",
+        code: gltfShaderLibrary({ material: 1, model: 2}) + Shaders.gltfWGSL
+    });
 
-    //* Fragment Shader Module
-    const shaderModuleDescriptor_fragmentShader = 
-    {
-        code: Shaders.fragWGSL
-    };
+    const info = await shaderModule.getCompilationInfo();
+    const shaderErrors = info.messages.filter((m) => m.type === "error");
+    if (shaderErrors.length)
+        throw Error("Model Shader : " + shaderErrors.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join("\n"));
 
-    const shaderModule_fragmentShader = device.createShaderModule(shaderModuleDescriptor_fragmentShader);
-    if (shaderModule_fragmentShader == null)
-    {
-        console.log("Failed To Create Fragment Shader Module !!!");
-        throw Error("Failed To Create Fragment Shader Module !!!");
-    }
-    else
-        console.log("Fragment Shader Module Successfully Created");
-
-    //* Compute Shader Module
-    const shaderModuleDescriptor_computeShader = 
-    {
-        code: Shaders.compWGSL
-    };
-
-    const shaderModule_computeShader = device.createShaderModule(shaderModuleDescriptor_computeShader);
-    if (shaderModule_computeShader == null)
-    {
-        console.log("Failed To Create Compute Shader Module !!!");
-        throw Error("Failed To Create Compute Shader Module !!!");
-    }
-    else
-        console.log("Compute Shader Module Successfully Created");
-
-    const meshBufferSize = MAX_MESH_SIZE * MAX_MESH_SIZE * 4 * 4;
-
-    //* CPU Buffer
-    buffer_position_cpu = createBuffer(meshBufferSize, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
-    if (buffer_position_cpu == null)
-    {
-        console.log("Failed To Create Vertex Buffer For CPU !!!");
-        throw Error("Failed To Create Vertex Buffer For CPU !!!");
-    }
-    else
-        console.log("Vertex Buffer For CPU Successfully Created");
-
-    //* GPU Buffer
-    buffer_position_gpu = createBuffer(meshBufferSize, GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST);
-    if (buffer_position_gpu == null)
-    {
-        console.log("Failed To Create Storage | Vertex Buffer For GPU !!!");
-        throw Error("Failed To Create Storage | Vertex Buffer For GPU !!!");
-    }
-    else
-        console.log("Storage | Vertex Buffer For GPU Successfully Created");
-
-    //* Bind Group Layouts
-    const bindGroupLayout_ubo = createBindGroupLayout(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, "uniform");
-    if (bindGroupLayout_ubo == null)
-    {
-        console.log("Failed To Create Bind Group Layout For Graphics !!!");
-        throw Error("Failed To Create Bind Group Layout For Graphics !!!");
-    }
-    else
-        console.log("Bind Group Layout For Graphics Successfully Created");
-
-    const bindGroupLayout_compute = createBindGroupLayout(0, GPUShaderStage.COMPUTE, "storage");
-    if (bindGroupLayout_compute == null)
-    {
-        console.log("Failed To Create Bind Group Layout For Compute !!!");
-        throw Error("Failed To Create Bind Group Layout For Compute !!!");
-    }
-    else
-        console.log("Bind Group Layout For Compute Successfully Created");
-
-    //* Uniform Buffer
-    buffer_hostUniform = createUniformBuffer(uniformBufferSize);
-    if (buffer_hostUniform == null)
-    {
-        console.log("Failed To Create Uniform Buffer !!!");
+    // UBO
+    buffer_ubo = createUniformBuffer(uniformData.byteLength);
+    if (buffer_ubo == null)
         throw Error("Failed To Create Uniform Buffer !!!");
-    }
     else
         console.log("Uniform Buffer Successfully Created");
 
-    //* Bind Group For Graphics
-    bindGroup_ubo = createBindGroup(buffer_hostUniform, 0, uniformBufferSize, 0, bindGroupLayout_ubo);
-    if (bindGroup_ubo == null)
-    {
-        console.log("Failed To Create Graphics Bind Group !!!");
-        throw Error("Failed To Create Graphics Bind Group !!!");
-    }
+    const bindGroupLayout_ubo = createBindGroupLayout(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, "uniform");
+    if (bindGroupLayout_ubo == null)
+        throw Error("Failed To Create Bind Group Layout For Uniform Buffer !!!");
     else
-        console.log("Graphics Bind Group Successfully Created");
+        console.log("Bind Group Layout For Uniform Buffer Successfully Created");
 
-    //* Bind Group For Compute
-    bindGroup_compute = createBindGroup(buffer_position_gpu, 0, meshBufferSize, 0, bindGroupLayout_compute);
-    if (bindGroup_compute == null)
-    {
-        console.log("Failed To Create Compute Bind Group !!!");
-        throw Error("Failed To Create Compute Bind Group !!!");
-    }
+    bindGroup_ubo = createBindGroup(buffer_ubo, 0, uniformData.byteLength, 0, bindGroupLayout_ubo);
+    if (bindGroup_ubo == null)
+        throw Error("Failed To Create Bind Group For Uniform Buffer !!!");
     else
-        console.log("Compute Bind Group Successfully Created");
+        console.log("Bind Group For Uniform Buffer Successfully Created");
     //* ---------------------------------------------------------------------------------------------------------------------------------
 
-    //* Step - 2: Pipeline Layout for Graphics
+    //* Step - 2: Pipeline Layout for glTF
+
+    const layouts = gltfLayouts(device);
 
     //* Step - 2A: Pipeline Layout Descriptor
     const pipelineLayoutDescriptor_graphics = 
     {
+        label: "Model Pipeline Layout",
         bindGroupLayouts:
         [
-            bindGroupLayout_ubo
+            bindGroupLayout_ubo,
+            layouts.material,
+            layouts.model
         ]
     };
 
@@ -412,65 +290,28 @@ async function initialize()
     const pipelineLayout_graphics = device.createPipelineLayout(pipelineLayoutDescriptor_graphics);
     if (pipelineLayout_graphics == null)
     {
-        console.log("Failed To Create Pipeline Layout For Graphics !!!");
-        throw Error("Failed To Create Pipeline Layout For Graphics !!!");
+        console.log("Failed To Create Pipeline Layout For glTF !!!");
+        throw Error("Failed To Create Pipeline Layout For glTF !!!");
     }
     else
-        console.log("Pipeline Layout For Graphics Successfully Created");
-
-    const pipelineLayoutDescriptor_compute = 
-    {
-        bindGroupLayouts:
-        [
-            bindGroupLayout_ubo,
-            bindGroupLayout_compute
-        ]
-    };
-
-    //* Step - 2B: Pipeline Layout
-    const pipelineLayout_compute = device.createPipelineLayout(pipelineLayoutDescriptor_compute);
-    if (pipelineLayout_compute == null)
-    {
-        console.log("Failed To Create Pipeline Layout For Compute !!!");
-        throw Error("Failed To Create Pipeline Layout For Compute !!!");
-    }
-    else
-        console.log("Pipeline Layout For Compute Successfully Created");
+        console.log("Pipeline Layout For glTF Successfully Created");
 
     //! Render Pipeline
 
     //* Step - 1 : Pipeline Descriptor / PSO
 
-    //* Step - 1A: Vertex Buffer Layout
-    const positionVertexAttribute: GPUVertexAttribute = 
-    {
-        shaderLocation: 0,  //* Maps to location(0) in Vertex Shader
-        offset: 0,
-        format: "float32x4"
-    };
-
-    const positionVertexBufferLayout: GPUVertexBufferLayout = 
-    {
-        attributes: 
-        [
-            positionVertexAttribute
-        ],
-        arrayStride: 4 * 4,
-        stepMode: "vertex"  // Jump vertex by vertex, not instance by instance
-    };
-
-    //* Step - 1B: Vertex Shader State
+    //* Vertex Shader State
     const vertexShaderState: GPUVertexState = 
     {
-        module: shaderModule_vertexShader,
-        entryPoint: "main",
+        module: shaderModule,
+        entryPoint: "vs",
         buffers: 
         [
-            positionVertexBufferLayout
+            gltfVertexLayout
         ]
     };
 
-    //* Step - 1C: Fragment Shader State
+    //* Fragment Shader State
     const colorTargetState: GPUColorTargetState = 
     {
         format: canvasFormat
@@ -478,27 +319,27 @@ async function initialize()
 
     const fragmentShaderState: GPUFragmentState = 
     {
-        module: shaderModule_fragmentShader,
-        entryPoint: "main",
+        module: shaderModule,
+        entryPoint: "fs",
         targets:
         [
             colorTargetState
         ]
     };
 
-    //* Step - 1D: Primitive State
+    //* Primitive State
     const primitiveState: GPUPrimitiveState = 
     {
         frontFace: "ccw",    // Counter-Clockwise
         cullMode: "none",    // No Culling
-        topology: "point-list"
+        topology: "triangle-list"
     };
 
     //* Depth-Stencil State
     const depthStencilState: GPUDepthStencilState = 
     {
         depthWriteEnabled: true,
-        depthCompare: "less-equal",
+        depthCompare: "less",
         format: "depth24plus-stencil8"
     };
 
@@ -520,48 +361,6 @@ async function initialize()
     }
     else
         console.log("Render Pipeline Successfully Created");
-
-    //! Compute Pipeline
-    const computePipelineDescriptor: GPUComputePipelineDescriptor = 
-    {
-        layout: pipelineLayout_compute,
-        compute: 
-        {
-            module: shaderModule_computeShader,
-            entryPoint: "main",
-            constants: 
-            {
-                WORKGROUP_SIZE: WORKGROUP_SIZE
-            }
-        }
-    };
-
-    compute_pipeline = device.createComputePipeline(computePipelineDescriptor);
-    if (compute_pipeline == null)
-    {
-        console.log("Failed To Create Compute Pipeline !!!");
-        throw Error("Failed To Create Compute Pipeline !!!");
-    }
-    else
-        console.log("Compute Pipeline Successfully Created");
-
-    //* Initialize Projection Matrix
-    perspectiveProjectionMatrix = mat4.create();
-    mat4.translate(modelMatrix, modelMatrix, [0.0, 0.0, -3.0]);
-}
-
-
-//* Compute Shader uses a different version of createVertexBuffer() compared to other samples
-function createBuffer(_dataSize: number, _usageFlags: number)
-{
-    // Code
-    const bufferDescriptor = 
-    {
-        size: _dataSize,
-        usage: _usageFlags
-    };
-
-    return device.createBuffer(bufferDescriptor);
 }
 
 function createUniformBuffer(_uniformBufferSize: number)
@@ -640,18 +439,10 @@ function createBindGroup(_buffer: GPUBuffer, _offset: number, _size: number, _bi
 function resize()
 {
     // Code
-    overlay?.resetPerformanceStats();
+    overlay.resetPerformanceStats();
 
-    if (bFullscreen)
-    {
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
-    }
-    else
-    {
-        canvas.width = canvas_original_width;
-        canvas.height = canvas_original_height;
-    }
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
 
     //* Depth Texture
     if (device != null)
@@ -677,8 +468,8 @@ function resize()
         }
     }
 
-    if (perspectiveProjectionMatrix != null)
-        mat4.perspectiveZO(perspectiveProjectionMatrix, degreeToRadians(45.0), canvas.width / canvas.height, 0.1, 100.0);
+    if (projectionMatrix != null)
+        mat4.perspectiveZO(projectionMatrix, degreeToRadians(45.0), canvas.width / canvas.height, 0.1, 100.0);
 }
 
 function display()
@@ -687,7 +478,12 @@ function display()
     if (device == null || context == null)
         return;
 
-    overlay?.updatePerformanceStats();
+    let now = performance.now();
+    const dt = lastTime ? Math.min((now - lastTime) / 1000.0, 0.1) : 0.0;
+    lastTime = now;
+    update(dt);
+
+    overlay.updatePerformanceStats();
 
     //* Step - 10 : Get Command Encoder Of The Device (Created per frame due to async nature)
     const commandEncoder = device.createCommandEncoder();
@@ -697,23 +493,7 @@ function display()
         throw Error("Failed To Get Command Encoder From Device !!!");
     }
 
-    //! Shared by Scene Pass and overlay Pass
     const swapchainTextureView = context.getCurrentTexture().createView();
-
-    if (!bUseCompute)
-        prepareCpuBuffer(meshSize, meshSize, fTime);
-    else
-    {
-        const computePassEncoder = commandEncoder.beginComputePass();
-        {
-            computePassEncoder.setPipeline(compute_pipeline);
-            computePassEncoder.setBindGroup(0, bindGroup_ubo);
-            computePassEncoder.setBindGroup(1, bindGroup_compute);
-            const workGroups = Math.ceil(meshSize / WORKGROUP_SIZE);
-            computePassEncoder.dispatchWorkgroups(workGroups, workGroups, 1);
-        }
-        computePassEncoder.end();
-    }
 
     //* Step - 11 : Create Renderpass Color Attachment
     const renderPassColorAttachment: GPURenderPassColorAttachment = 
@@ -743,32 +523,22 @@ function display()
         depthStencilAttachment:  renderPassDepthAttachment
     };
 
-    //! Update Uniform Buffer
-    uniformStaging.set(modelMatrix, 0);
-    uniformStaging.set(viewMatrix, 16);
-    uniformStaging.set(perspectiveProjectionMatrix, 32);
-    uniformStaging.set(sineWaveColor, 48);
-    uniformStaging.set([meshSize, meshSize, fTime, 0.0], 52);
-
-    queue.writeBuffer(buffer_hostUniform, 0, uniformStaging);
-
     //* Step - 13 : Begin The Render Pass
     const renderPassEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
     {
         renderPassEncoder.setPipeline(render_pipeline);
         renderPassEncoder.setViewport(0, 0, canvas.width, canvas.height, 0.0, 1.0);
         renderPassEncoder.setScissorRect(0, 0, canvas.width, canvas.height);
-        if (bUseCompute)
-            renderPassEncoder.setVertexBuffer(0, buffer_position_gpu);
-        else    
-            renderPassEncoder.setVertexBuffer(0, buffer_position_cpu);
         renderPassEncoder.setBindGroup(0, bindGroup_ubo);
-        renderPassEncoder.draw(meshSize * meshSize);
+
+        //* Model Drawing
+        for (const model of glTFModels)
+            model.draw(renderPassEncoder, model.draws, { material: 1, model: 2 });
     }
     renderPassEncoder.end();
 
     //! Overlay Pass
-    overlay?.newFrame();
+    overlay.newFrame();
 
     const overlayRenderPassColorAttachment: GPURenderPassColorAttachment = 
     {
@@ -784,63 +554,32 @@ function display()
 
     const overlayPassEncoder = commandEncoder.beginRenderPass(overlayRenderPassDescriptor);
     {
-        overlay?.render(overlayPassEncoder);
+        overlay.render(overlayPassEncoder);
     }
     overlayPassEncoder.end();
 
     //* Step - 14 : Finish The Command Encoder And Submit To Queue
     queue.submit([commandEncoder.finish()]);
 
-    update();
-
     //! Animation Loop
     animationFrameId = requestAnimationFrame(display);
 }
 
-function prepareCpuBuffer(_width: number, _height: number, _fTime: number)
+function update(dt: number)
 {
     // Code
-    const size = _width * _height;
-    if (position_data == null || position_data.length != size * 4)
-        position_data = new Float32Array(size * 4);
+    for (const model of glTFModels)
+        model.update(dt); 
 
-    const frequency = 5.0;
+    camera.update(dt, viewMatrix);
 
-    //* Mirrors The Compute Shader : u From x, v From y, idx = y * width + x
-    for (let y = 0; y < _height; y++)
-    {
-        for (let x = 0; x < _width; x++)
-        {
-            let u = x / _width;
-            let v = y / _height;
+    mat4.multiply(viewProjectionMatrix, projectionMatrix, viewMatrix);
 
-            u = u * 2.0 - 1.0;
-            v = v * 2.0 - 1.0;
-
-            const w = Math.cos(u * frequency + _fTime) * Math.sin(v * frequency + _fTime) * 0.5;
-            const index = (y * _width + x) * 4;
-            
-            position_data[index + 0] = u;
-            position_data[index + 1] = w;
-            position_data[index + 2] = v;
-            position_data[index + 3] = 1.0;
-        }
-    }
-
-    queue.writeBuffer(buffer_position_cpu, 0, position_data);
-
+    uniformData.set(viewProjectionMatrix, 0);
+    uniformData.set([0.4, 0.8, 0.45, 0.0], 16);   // light direction
+    queue.writeBuffer(buffer_ubo, 0, uniformData);
 }
 
-function update()
-{
-    // Code
-    fTime += 0.01;
-}
-
-function degreeToRadians(degrees: number)
-{
-    return (degrees * (Math.PI / 180.0));
-}
 
 function uninitialize()
 {
@@ -853,8 +592,15 @@ function uninitialize()
 
     //* Unregister handlers
     window.removeEventListener("keydown", keyDown, false);
-    window.removeEventListener("click", mousedown, false);
+    window.removeEventListener("keyup", keyUp, false);
+    window.removeEventListener("blur", clearKeys, false);
     window.removeEventListener("resize", resize, false);
+    canvas.removeEventListener("pointerdown", pointerDown, false);
+    canvas.removeEventListener("pointermove", pointerMove, false);
+    canvas.removeEventListener("pointerup", pointerUp, false);
+    canvas.removeEventListener("pointercancel", pointerUp, false);
+    canvas.removeEventListener("wheel", wheel);
+    canvas.removeEventListener("contextmenu", preventContextMenu, false);
     document.removeEventListener("fullscreenchange", onFullScreenChange);
 
     if (depthTexture)
@@ -870,54 +616,34 @@ function uninitialize()
     //* Step - 15 : Destroy The Device
     if (device != null)
     {
-        if (buffer_position_cpu != null)
-            buffer_position_cpu.destroy();
-        if (buffer_position_gpu != null)
-            buffer_position_gpu.destroy();
-        if (buffer_hostUniform != null)
-            buffer_hostUniform.destroy();
-
-        overlay?.destroy();
-
+        overlay.destroy();
+        for (const model of glTFModels)
+            model.destroy();
         device.destroy();
-
-        position_data = null;
     }
 }
 
 function registerOverlayControls()
 {
     // Code
-    overlay?.addText("Compute Shader", "Mode");
-    overlay?.addRadioButton("Compute Shader", "CPU", () => !bUseCompute, () => { bUseCompute = false; });
-    overlay?.addRadioButton("Compute Shader", "GPU", () => bUseCompute, () => { bUseCompute = true; }, true);
-
-    overlay?.addSpacing("Compute Shader");
-    overlay?.addText("Compute Shader", "Mesh Size");
-
-    const meshSizes = [256, 512, 1024, 2048, 4096].filter(size => size <= MAX_MESH_SIZE);
-    meshSizes.forEach((size, i) =>
-        overlay?.addRadioButton("Compute Shader", `${size}`, () => meshSize == size, () => { meshSize = size; }, i > 0)
-    );
-
-    overlay?.addSpacing("Compute Shader");
-    overlay?.addColorEdit3("Compute Shader", "Color", sineWaveColor);
-
-    overlay?.addSpacing("Compute Shader");
-    overlay?.addDynamicText("Compute Shader", "Vertices", () => (meshSize * meshSize).toLocaleString());
-    overlay?.addDynamicText("Compute Shader", "Workgroup Size", () => `${WORKGROUP_SIZE} x ${WORKGROUP_SIZE}`);
-    overlay?.addDynamicText("Compute Shader", "Dispatch", () =>
-    {
-        const groups = Math.ceil(meshSize / WORKGROUP_SIZE);
-        return bUseCompute ? `${groups} x ${groups} x 1` : "N/A (CPU)";
-    });
+    overlay.addText("Camera", "Drag: Look | WASD: Move | Space/C: Up/Down");
+    overlay.addText("Camera", "Shift: Fast | Wheel: Speed | R: Reset");
+    overlay.addDynamicText("Camera", "Speed", () => camera.speed.toFixed(2));
+    overlay.addDynamicText("Camera", "Position", () =>
+    `${camera.position[0].toFixed(2)}, ${camera.position[1].toFixed(2)}, ${camera.position[2].toFixed(2)}`);
 }
 
 function keyDown(event: KeyboardEvent)
 {
     // Code
-    if (overlay?.wantCaptureKeyboard())
+    if (overlay.wantCaptureKeyboard())
         return;
+
+    camera.addKeys(event.code);
+
+    // Stop Space from scrolling the page
+    if (event.code === "Space")
+        event.preventDefault();
 
     switch(event.key)
     {
@@ -926,30 +652,9 @@ function keyDown(event: KeyboardEvent)
             toggleFullScreen();
         break;
 
-        case 't':
-        case 'T':
-            bUseCompute = !bUseCompute;
-        break;
-
-        case "1":
-            meshSize = 256;
-        break;
-
-        case "2":
-            meshSize = 512;
-        break;
-
-        case "3":
-            meshSize = 1024;
-        break;
-
-        case "4":
-            meshSize = 2048;
-        break;
-
-        case "5":
-            if (MAX_MESH_SIZE == 4096)
-                meshSize = MAX_MESH_SIZE;
+        case 'r':
+        case 'R':
+            camera.reset();
         break;
 
         case 'q':
@@ -961,9 +666,65 @@ function keyDown(event: KeyboardEvent)
     }
 }
 
-function mousedown()
+function keyUp(event: KeyboardEvent)
 {
     // Code
+    camera.removeKeys(event.code);
+}
+
+function clearKeys()
+{
+    // Code
+    camera.clearKeys();
+}
+
+function pointerDown(event: PointerEvent)
+{
+    // Code
+    if (overlay.wantCaptureMouse())
+        return;
+
+    if (event.button !== 0 && event.button !== 2)
+        return;
+
+    camera.enableMouseLook();
+    canvas.setPointerCapture(event.pointerId);
+}
+
+function pointerMove(event: PointerEvent)
+{
+    // Code
+    if (!camera.isMouseLookEnabled())
+        return;
+
+    camera.yaw += event.movementX * camera.MOUSE_SENSITIVITY;
+    camera.pitch -= event.movementY * camera.MOUSE_SENSITIVITY;
+    camera.pitch = Math.max(-camera.MAX_PITCH, Math.min(camera.MAX_PITCH, camera.pitch));
+}
+
+function pointerUp(event: PointerEvent)
+{
+    // Code
+    camera.disableMouseLook();
+    if (canvas.hasPointerCapture(event.pointerId))
+        canvas.releasePointerCapture(event.pointerId);
+}
+
+function wheel(event: WheelEvent)
+{
+    // Code
+    if (overlay.wantCaptureMouse())
+        return;
+
+    event.preventDefault();
+    camera.speed *= Math.pow(1.15, -Math.sign(event.deltaY));
+    camera.speed = Math.max(0.1, Math.min(100.0, camera.speed));
+}
+
+function preventContextMenu(event: MouseEvent)
+{
+    // Code
+    event.preventDefault();
 }
 
 main().catch(console.error);
