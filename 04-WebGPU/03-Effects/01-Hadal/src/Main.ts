@@ -2,7 +2,7 @@ import { mat4 } from "gl-matrix";
 import { Shaders } from "./utils/ShaderImporter.js"
 import { Assets } from "./utils/AssetLoader.js"
 import { Overlay } from "./utils/Overlay.js"
-import { loadGltf, gltfLayouts, gltfShaderLibrary, gltfVertexLayout, type GltfModel } from "./utils/Gltf.js";
+import { Gltf, type GltfModel } from "./utils/Gltf.js";
 import { degreeToRadians, Camera } from "./utils/Camera.js";
 
 //* Global Variables
@@ -63,22 +63,6 @@ async function main(): Promise<void>
     //! Camera
     camera = new Camera();
 
-    // Register Event Listeners
-    window.addEventListener("keydown", keyDown, false);
-    window.addEventListener("keyup", keyUp, false);
-    window.addEventListener("blur", clearKeys, false);
-    window.addEventListener("resize", resize, false);
-
-    canvas.addEventListener("pointerdown", pointerDown, false);
-    canvas.addEventListener("pointermove", pointerMove, false);
-    canvas.addEventListener("pointerup", pointerUp, false);
-    canvas.addEventListener("pointercancel", pointerUp, false);
-    canvas.addEventListener("wheel", wheel, { passive: false });
-    canvas.addEventListener("contextmenu", preventContextMenu, false);
-
-    //* Best practices for WebGPU during full screen mode
-    document.addEventListener("fullscreenchange", onFullScreenChange);
-
     //! Initialize WebGPU
 
     //* Step - 1 : Get GPU Interface
@@ -131,6 +115,22 @@ async function main(): Promise<void>
     await overlay.init();
     overlay.showPerformanceStats();
     registerOverlayControls();
+
+    // Register Event Listeners
+    window.addEventListener("keydown", keyDown, false);
+    window.addEventListener("keyup", keyUp, false);
+    window.addEventListener("blur", clearKeys, false);
+    window.addEventListener("resize", resize, false);
+
+    canvas.addEventListener("pointerdown", pointerDown, false);
+    canvas.addEventListener("pointermove", pointerMove, false);
+    canvas.addEventListener("pointerup", pointerUp, false);
+    canvas.addEventListener("pointercancel", pointerUp, false);
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("contextmenu", preventContextMenu, false);
+
+    //* Best practices for WebGPU during full screen mode
+    document.addEventListener("fullscreenchange", onFullScreenChange);
 
     // Warmup Resize
     resize();
@@ -230,9 +230,11 @@ async function initialize()
         a: 1.0
     };
 
-    submersibleModel = await loadGltf(device, Assets.submersible);
-    stationModel = await loadGltf(device, Assets.station);
-    seabedModel = await loadGltf(device, Assets.seabed);
+    [ submersibleModel, stationModel, seabedModel ] = await Promise.all([
+        Gltf.Load(device, Assets.submersible),
+        Gltf.Load(device, Assets.station),
+        Gltf.Load(device, Assets.seabed),
+    ]);
     
     glTFModels = [ submersibleModel, stationModel, seabedModel ];
 
@@ -242,7 +244,7 @@ async function initialize()
     // Shader Module: glTF Library (material = group 1, model = group 2) + Model Shader
     const shaderModule = device.createShaderModule({
         label: "Model Shader",
-        code: gltfShaderLibrary({ material: 1, model: 2}) + Shaders.gltfWGSL
+        code: Gltf.ShaderLibrary({ material: 1, model: 2}) + Shaders.gltfWGSL
     });
 
     const info = await shaderModule.getCompilationInfo();
@@ -272,7 +274,7 @@ async function initialize()
 
     //* Step - 2: Pipeline Layout for glTF
 
-    const layouts = gltfLayouts(device);
+    const layouts = Gltf.GetBindGroupLayouts(device);
 
     //* Step - 2A: Pipeline Layout Descriptor
     const pipelineLayoutDescriptor_graphics = 
@@ -304,10 +306,10 @@ async function initialize()
     const vertexShaderState: GPUVertexState = 
     {
         module: shaderModule,
-        entryPoint: "vs",
+        entryPoint: "vertexShader",
         buffers: 
         [
-            gltfVertexLayout
+            Gltf.VertexLayout
         ]
     };
 
@@ -320,7 +322,7 @@ async function initialize()
     const fragmentShaderState: GPUFragmentState = 
     {
         module: shaderModule,
-        entryPoint: "fs",
+        entryPoint: "fragmentShader",
         targets:
         [
             colorTargetState
@@ -626,11 +628,11 @@ function uninitialize()
 function registerOverlayControls()
 {
     // Code
-    overlay.addText("Camera", "Drag: Look | WASD: Move | Space/C: Up/Down");
+    overlay.addText("Camera", "Drag: Look | WASD: Move | Up/Down");
     overlay.addText("Camera", "Shift: Fast | Wheel: Speed | R: Reset");
-    overlay.addDynamicText("Camera", "Speed", () => camera.speed.toFixed(2));
+    overlay.addDynamicText("Camera", "Speed", () => camera.getSpeed().toFixed(2));
     overlay.addDynamicText("Camera", "Position", () =>
-    `${camera.position[0].toFixed(2)}, ${camera.position[1].toFixed(2)}, ${camera.position[2].toFixed(2)}`);
+    `${camera.getPosition()[0].toFixed(2)}, ${camera.getPosition()[1].toFixed(2)}, ${camera.getPosition()[2].toFixed(2)}`);
 }
 
 function keyDown(event: KeyboardEvent)
@@ -697,9 +699,7 @@ function pointerMove(event: PointerEvent)
     if (!camera.isMouseLookEnabled())
         return;
 
-    camera.yaw += event.movementX * camera.MOUSE_SENSITIVITY;
-    camera.pitch -= event.movementY * camera.MOUSE_SENSITIVITY;
-    camera.pitch = Math.max(-camera.MAX_PITCH, Math.min(camera.MAX_PITCH, camera.pitch));
+    camera.look(event.movementX, event.movementY);
 }
 
 function pointerUp(event: PointerEvent)
@@ -717,8 +717,8 @@ function wheel(event: WheelEvent)
         return;
 
     event.preventDefault();
-    camera.speed *= Math.pow(1.15, -Math.sign(event.deltaY));
-    camera.speed = Math.max(0.1, Math.min(100.0, camera.speed));
+    
+    camera.changeSpeed(event.deltaY);
 }
 
 function preventContextMenu(event: MouseEvent)

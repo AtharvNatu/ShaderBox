@@ -3,6 +3,10 @@ import { Accessor, Document, Material, Mesh, Node, Texture, TextureInfo } from "
 import { KHRMaterialsEmissiveStrength, KHRMeshQuantization, KHRTextureTransform, Transform, type EmissiveStrength } from "@gltf-transform/extensions";
 import { mat4 } from 'gl-matrix';
 
+//* Global Constants
+const NO_SKIN = 0xffffffff;
+const MIN_STORAGE = 256;
+
 // POSITION (3)     + 
 // NORMAL (3)       +
 // TEXCOORD_0 (2)   +
@@ -10,8 +14,8 @@ import { mat4 } from 'gl-matrix';
 // COLOR_0 (4)      +
 // JOINT_0 (4)      +
 // WEIGHTS_0 (4)    = 22
-export const GLTF_VERTEX_SIZE = 22;
-export const VERTEX_OFFSET = 
+const GLTF_VERTEX_SIZE = 22;
+const VERTEX_OFFSET = 
 {
     position: 0,
     normal:3,
@@ -23,12 +27,12 @@ export const VERTEX_OFFSET =
 } as const;
 
 // Morph-Target Vertex: Position Delta (4) + Normal Delta (4)
-export const MORPH_SIZE = 8;
+const MORPH_SIZE = 8;
 
 // Material Uniform: 4 * 16 * Factor + 2 * Affine UV rows for each texture = 56
-export const MATERIAL_UBO_SIZE = 56;
+const MATERIAL_UBO_SIZE = 56;
 
-export const TEXTURE_SLOTS = 
+const TEXTURE_SLOTS = 
 [
     "baseColor",
     "metalRough",
@@ -36,16 +40,23 @@ export const TEXTURE_SLOTS =
     "occlusion",
     "emissive"
 ] as const;
-export type TextureSlot = (typeof TEXTURE_SLOTS)[number];
 
-export const ALPHA_MODE = 
+const ALPHA_MODE = 
 {
     OPAQUE: 0,
     MASK: 1,
     BLEND: 2
 } as const;
 
-export interface GltfSamplerInfo
+const layoutCache = new WeakMap<GPUDevice, GltfLayouts>();
+
+//* Type Definitions
+type TextureSlot = (typeof TEXTURE_SLOTS)[number];
+type GltfInterpolation = "STEP" | "LINEAR" | "CUBICSPLINE";
+type GltfTargetPath = "translation" | "rotation" | "scale" | "weights";
+
+//* Interface Declarations
+interface GltfSamplerInfo
 {
     wrapS: number;
     wrapT: number;
@@ -53,13 +64,13 @@ export interface GltfSamplerInfo
     magFilter: number | null;
 }
 
-export interface GltfTextureRef
+interface GltfTextureRef
 {
     image: number;
     sampler: GltfSamplerInfo;
 }
 
-export interface GltfMaterial
+interface GltfMaterial
 {
     name: string;
     uniformData: Float32Array<ArrayBuffer>;
@@ -67,13 +78,13 @@ export interface GltfMaterial
     alphaMode: number;
 }
 
-export interface GltfImage
+interface GltfImage
 {
     data: Uint8Array<ArrayBuffer>;
     mimeType: string;
 }
 
-export interface GltfPrimitive
+interface GltfPrimitive
 {
     vertices: Float32Array<ArrayBuffer>;
     indices: Uint32Array<ArrayBuffer>;
@@ -85,14 +96,14 @@ export interface GltfPrimitive
     max: [number, number, number];
 }
 
-export interface GltfMesh
+interface GltfMesh
 {
     name: string;
     primitives: GltfPrimitive[];
     weights: number[];
 }
 
-export interface GltfNode
+interface GltfNode
 {
     name: string;
     translation: [number, number, number];
@@ -105,17 +116,14 @@ export interface GltfNode
     weights: number[];
 }
 
-export interface GltfSkin
+interface GltfSkin
 {
     name: string;
     joints: number[];
     inverseBind: Float32Array<ArrayBuffer>;
 }
 
-export type GltfInterpolation = "STEP" | "LINEAR" | "CUBICSPLINE";
-export type GltfTargetPath = "translation" | "rotation" | "scale" | "weights";
-
-export interface GltfSampler
+interface GltfSampler
 {
     input: Float32Array<ArrayBuffer>;
     output: Float32Array<ArrayBuffer>;
@@ -123,21 +131,21 @@ export interface GltfSampler
     stride: number;
 }
 
-export interface GltfChannel
+interface GltfChannel
 {
     node: number;
     path: GltfTargetPath;
     sampler: GltfSampler;
 }
 
-export interface GltfAnimation
+interface GltfAnimation
 {
     name: string;
     channels: GltfChannel[];
     duration: number;
 }
 
-export interface GltfAsset
+interface GltfAsset
 {
     nodes: GltfNode[];
     roots: number[];
@@ -149,7 +157,7 @@ export interface GltfAsset
     animations: GltfAnimation[];
 }
 
-export interface GltfDraw
+interface GltfDraw
 {
     index: number;
     node: number;
@@ -161,75 +169,30 @@ export interface GltfDraw
     blend: boolean;
 }
 
-export interface GltfPlayOptions
+interface GltfPlayOptions
 {
     loop?: boolean;
     speed?: number;
-    startTime?: number; // Seconds
+    startTime?: number;
 }
 
-export interface GltfAnimationInfo
+interface GltfAnimationInfo
 {
     name: string;
     duration: number;
 }
 
-export const gltfVertexLayout: GPUVertexBufferLayout = 
-{
-    arrayStride: GLTF_VERTEX_SIZE * 4,
-    attributes: 
-    [
-        { shaderLocation: 0, offset: 0, format: 'float32x3' },
-        { shaderLocation: 1, offset: 12, format: 'float32x3' },
-        { shaderLocation: 2, offset: 24, format: 'float32x2' },
-        { shaderLocation: 3, offset: 32, format: 'float32x2' },
-        { shaderLocation: 4, offset: 40, format: 'float32x4' },
-        { shaderLocation: 5, offset: 56, format: 'float32x4' },
-        { shaderLocation: 6, offset: 72, format: 'float32x4' }
-    ]
-};
-
-export interface GltfLayouts 
+interface GltfLayouts 
 {
     material: GPUBindGroupLayout;
     model: GPUBindGroupLayout;
 }
 
-export interface GltfShaderGroups 
+interface GltfShaderGroups 
 {
     material: number;
     model: number;
 }
-
-//* Global Constants
-const NO_SKIN = 0xffffffff;
-const MIN_STORAGE = 256;
-const layoutCache = new WeakMap<GPUDevice, GltfLayouts>();
-
-const MIP_SHADER = 
-`
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var linearSampler: sampler;
-
-struct Varyings
-{
-    @builtin(position) uPosition: vec4f,
-    @location(0) texcoord: vec2f
-}
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varyings
-{
-    let p = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return Varyings(vec4f(p[i], 0, 1), vec2f(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5));
-}
-
-@fragment
-fn fs(v: Varyings) -> @location(0) vec4f
-{
-    return textureSampleLevel(source, linearSampler, v.texcoord, 0);
-}
-`;
 
 //* Class Definitions
 class Indexer<T>
@@ -267,8 +230,7 @@ class Indexer<T>
 
 class MaterialTable
 {
-    readonly list: GltfMaterial[] = [];
-
+    public readonly list: GltfMaterial[] = [];
     private readonly map = new Map<Material | null, number>();
 
     constructor(private readonly images: Indexer<Texture>) {}
@@ -327,7 +289,7 @@ class MaterialTable
 
         TEXTURE_SLOTS.forEach((slot, index) => 
         {
-            uniformData.set(uvTransform(info[slot]), 16 + index * 8);
+            uniformData.set(this.uvTransform(info[slot]), 16 + index * 8);
         })
 
         return {
@@ -336,6 +298,35 @@ class MaterialTable
             maps,
             alphaMode
         };
+    }
+
+    private uvTransform(info: TextureInfo | null): number[]
+    {
+        // Code
+        const transform = info?.getExtension<Transform>('KHR_texture_transform') ?? null;
+
+        const set = transform?.getTexCoord() ?? info?.getTexCoord() ?? 0;
+        if (set > 1)
+            throw new Error(`glTF TEXCOORD_${set} Is Not Supported !!!`);
+
+        if (!transform)
+            return [1, 0, 0, set, 0, 1, 0, 0];
+
+        const [ox, oy] = transform.getOffset();
+        const [sx, sy] = transform.getScale();
+        const c = Math.cos(transform.getRotation());
+        const s = Math.sin(transform.getRotation());
+
+        return [
+            c * sx,
+            s * sy,
+            ox,
+            set,
+            -s * sx,
+            c * sy,
+            oy,
+            0
+        ];
     }
 
     private ref(texture: Texture | null, info: TextureInfo | null): GltfTextureRef | null
@@ -364,6 +355,7 @@ class Pose
     readonly rotation: Float32Array<ArrayBuffer>;
     readonly scale: Float32Array<ArrayBuffer>;
     readonly weights: Float32Array<ArrayBuffer>[];
+    public gltfAnimator: GltfAnimator;
 
     constructor(private readonly asset: GltfAsset)
     {
@@ -376,6 +368,8 @@ class Pose
         this.weights = asset.nodes.map((node) => new Float32Array(node.weights.length));
 
         this.reset();
+
+        this.gltfAnimator = new GltfAnimator();
     }
 
     reset()
@@ -398,22 +392,22 @@ class Pose
             switch(channel.path)
             {
                 case 'translation':
-                    sampleAnimation(channel.sampler, time, this.translation, i * 3, false);
+                    this.gltfAnimator.sample(channel.sampler, time, this.translation, i * 3, false);
                 break;
 
                 case 'rotation':
-                    sampleAnimation(channel.sampler, time, this.rotation, i * 4, true);
+                    this.gltfAnimator.sample(channel.sampler, time, this.rotation, i * 4, true);
                 break;
 
                 case 'scale':
-                    sampleAnimation(channel.sampler, time, this.scale, i * 3, false);
+                    this.gltfAnimator.sample(channel.sampler, time, this.scale, i * 3, false);
                 break;    
 
                 case 'weights':
                 {
                     const out = this.weights[i];
                     if (out.length != 0)
-                        sampleAnimation(channel.sampler, time, out, 0, false, out.length);
+                        this.gltfAnimator.sample(channel.sampler, time, out, 0, false, out.length);
                     break;
                 }
                     
@@ -447,12 +441,37 @@ class MipGenerator
     private readonly sampler: GPUSampler;
     private readonly module: GPUShaderModule;
 
+    private MIP_SHADER = 
+    `
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var linearSampler: sampler;
+
+        struct Varyings
+        {
+            @builtin(position) uPosition: vec4f,
+            @location(0) texcoord: vec2f
+        }
+
+        @vertex
+        fn vs(@builtin(vertex_index) i: u32) -> Varyings
+        {
+            let p = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return Varyings(vec4f(p[i], 0, 1), vec2f(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5));
+        }
+
+        @fragment
+        fn fs(v: Varyings) -> @location(0) vec4f
+        {
+            return textureSampleLevel(source, linearSampler, v.texcoord, 0);
+        }
+    `;
+
     constructor(private readonly device: GPUDevice)
     {
         // Code
         this.module = device.createShaderModule({
             label: "glTF Mip Generator",
-            code: MIP_SHADER
+            code: this.MIP_SHADER
         });
 
         this.sampler = device.createSampler({
@@ -702,6 +721,616 @@ class TextureCache
 
 }
 
+class GltfTransformWrapper
+{
+    // Code
+    private gltfIO(): WebIO
+    {
+        // Code
+        return new WebIO().registerExtensions([KHRTextureTransform, KHRMaterialsEmissiveStrength, KHRMeshQuantization]);
+    }
+
+    //* Read a .gltf (along with external buffers and images) or a .glb from a URL
+    public async readGltfAsset(url: string | URL): Promise<GltfAsset>
+    {
+        // Code
+        return this.decodeGltf(await this.gltfIO().read(String(url)));
+    }
+
+    //* Decode a .glb in memory
+    public async decodeGlb(buffer: ArrayBuffer | Uint8Array): Promise<GltfAsset>
+    {
+        // Code
+        return this.decodeGltf(await this.gltfIO().readBinary(new Uint8Array(buffer)));
+    }
+
+    private decodeGltf(document: Document): GltfAsset
+    {
+        // Code
+        const root = document.getRoot();
+        
+        const scene = root.getDefaultScene() ?? root.listScenes()[0];
+        if (!scene)
+            throw new Error("glTF Has No Scene To Render !!!");
+
+        const nodeIndex = new Indexer<Node>(root.listNodes());
+        const meshIndex = new Indexer<Mesh>(root.listMeshes());
+        const skinIndex = new Indexer(root.listSkins());
+        const images = new Indexer<Texture>();
+        const materials = new MaterialTable(images);
+
+        //! Nodes
+        const nodes: GltfNode[] = nodeIndex.items.map((node) => 
+        {
+            const mesh = node.getMesh();
+            const nodeWeights = node.getWeights();
+            const weights = nodeWeights.length ? nodeWeights : (mesh?.getWeights() ?? []);
+
+            return {
+                name: node.getName(),
+                translation: [...node.getTranslation()],
+                rotation: [...node.getRotation()],
+                scale: [...node.getScale()],
+                parent: nodeIndex.get(node.getParentNode()),
+                children: node.listChildren().map((child) => nodeIndex.get(child)),
+                mesh: meshIndex.get(mesh),
+                skin: skinIndex.get(node.getSkin()),
+                weights: [...weights]
+            };
+        });
+
+        //* Depth-First Pre-Order Traversal
+        const order: number[] = [];
+        const visit = (index: number) =>
+        {
+            order.push(index);
+            for (const child of nodes[index].children)
+                visit(child); 
+        };
+
+        for (let i = 0; i < nodes.length; i++)
+            if (nodes[i].parent < 0)
+                visit(i);
+
+        //! Meshes
+        const meshes: GltfMesh[] = meshIndex.items.map((mesh) => 
+        ({   
+            name: mesh.getName(),
+            weights: [...mesh.getWeights()],
+            primitives: mesh.listPrimitives().filter((primitive) => this.isSurface(primitive)).map((primtive) => this.decodePrimitive(primtive, materials))
+        }));
+
+        for (const node of nodes)
+        {
+            if (node.mesh < 0)
+                continue;
+
+            const targets = Math.max(0, ...meshes[node.mesh].primitives.map((p) => p.targets));
+            node.weights = Array.from({ length: targets }, (_, i) => node.weights[i] ?? 0);
+        }
+
+        //! Skins
+        const skins: GltfSkin[] = skinIndex.items.map((skin) => 
+        {
+            const joints = skin.listJoints().map((joint) => nodeIndex.get(joint));
+            const matrices = skin.getInverseBindMatrices();
+            const inverseBind = new Float32Array(joints.length * 16);
+            for (let j = 0; j < joints.length; j++)
+            {
+                if (matrices)
+                    inverseBind.set(matrices.getElement(j, new Array<number>(16)), j * 16);
+                else
+                    inverseBind.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], j * 16);
+            }
+
+            return {
+                name: skin.getName(),
+                joints,
+                inverseBind
+            }
+        });
+
+        //! Animations
+        const animations: GltfAnimation[] = root.listAnimations().map((animation, index) => 
+        {
+            const samplers = new Map<object, GltfSampler>();
+            const channels: GltfChannel[] = [];
+            for (const channel of animation.listChannels())
+            {
+                const target = channel.getTargetNode();
+                const source = channel.getSampler();
+                const path = channel.getTargetPath() as GltfTargetPath | null;
+                if (!target || !source || !path)
+                    continue;
+
+                let sampler = samplers.get(source);
+                if (!sampler)
+                {
+                    const input = source.getInput();
+                    const output = source.getOutput();
+                    if (!input || !output)
+                        throw new Error("glTF Animation Sampler Is Missing Data !!!");
+
+                    const interpolation = (source.getInterpolation() ?? "LINEAR") as GltfInterpolation;
+                    const keys = input.getCount();
+                    const values = this.floats(output);
+                    const perKey = interpolation === "CUBICSPLINE" ? 3 : 1;
+
+                    sampler = 
+                    {   
+                        input: this.floats(input),
+                        output: values,
+                        interpolation,
+                        stride: values.length / (keys * perKey)
+                    };
+
+                    if (!Number.isInteger(sampler.stride) || keys === 0)
+                        throw new Error("glTF Animation Sampler Output Does Not Match Its Input !!!");
+
+                    samplers.set(source, sampler);
+                }
+
+                channels.push(
+                {
+                    node: nodeIndex.get(target),
+                    path,
+                    sampler
+                });
+            }
+
+            const duration = Math.max(0, ...channels.map((c) => c.sampler.input.at(-1) ?? 0));
+
+            return {
+                name: animation.getName() || `Animation ${index}`,
+                channels,
+                duration
+            }
+        });
+
+        const roots = scene.listChildren().map((node) => nodeIndex.get(node));
+        const drawn = roots.some(function hasMesh(index: number): boolean
+        {
+            const { mesh, children } = nodes[index];
+            return (mesh >= 0 && meshes[mesh].primitives.length > 0) || children.some(hasMesh);
+        });
+        if (!drawn)
+            throw new Error("glTF Scene Contains No Triangle Surfaces !!!");
+
+        const imageData = images.items.map((texture) => {
+            const data = texture.getImage();
+            if (!data)
+                throw new Error(`glTF Texture : ${texture.getName()} Has No Image Data !!!`);
+            return {
+                data: Uint8Array.from(data),
+                mimeType: texture.getMimeType()
+            }
+        });
+
+        return {
+            nodes,
+            roots,
+            order,
+            meshes,
+            materials: materials.list,
+            images: imageData,
+            skins,
+            animations
+        };
+    }
+
+    private floats(accessor: Accessor): Float32Array<ArrayBuffer>
+    {
+        // Code
+        const array = accessor.getArray();
+        if (!array)
+            throw new Error("glTF Accessor Has No Data !!!");
+
+        if (array instanceof Float32Array && !accessor.getNormalized())
+            return Float32Array.from(array);
+
+        const size = accessor.getElementSize();
+        const out = new Float32Array(accessor.getCount() * size);
+        const element = new Array<number>(size);
+        for (let i = 0; i < accessor.getCount(); i++)
+            out.set(accessor.getElement(i, element), i * size);
+
+        return out;
+    }
+
+    private decodePrimitive(primitive: Primitive, materials: MaterialTable): GltfPrimitive
+    {
+        // Code
+        const position = primitive.getAttribute('POSITION');
+        if (!position || position.getType() !== 'VEC3')
+            throw new Error("glTF Primitive Does Not Have VEC3 POSITION !!!")
+
+        const color = primitive.getAttribute('COLOR_0');
+        const normal = primitive.getAttribute('NORMAL');
+        const texcoord0 = primitive.getAttribute('TEXCOORD_0');
+        const texcoord1 = primitive.getAttribute('TEXCOORD_1');
+        const skinned = Boolean(primitive.getAttribute('JOINTS_0'));
+
+        const count = position.getCount();
+        const triangles = this.makeTriangles(primitive, count);
+
+        //* Without NORMALS, glTF needs flat shading
+        const flat = !normal;
+        const source = flat ? triangles : null;
+        const vertexCount = flat ? triangles.length : count;
+        const indices = flat ? Uint32Array.from(triangles, (_, i) => i) : triangles;
+        const vertices = new Float32Array(vertexCount * GLTF_VERTEX_SIZE);
+        const p = [0, 0, 0];
+        const c = [1, 1, 1, 1];
+        const n = [0, 0, 0];
+        const t = [0, 0];
+        const joints = [0, 0, 0, 0];
+        const weights = [0, 0, 0, 0];
+        const min: [number, number, number] = [Infinity, Infinity, Infinity];
+        const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+
+        for (let v = 0; v < vertexCount; v++)
+        {
+            const input = source ? source[v] : v;
+            const offset = v * GLTF_VERTEX_SIZE;
+            position.getElement(input, p);
+            vertices.set(p, offset + VERTEX_OFFSET.position);
+
+            for (let k = 0; k < 3; k++)
+            {
+                min[k] = Math.min(min[k], p[k]);
+                max[k] = Math.max(max[k], p[k]);
+            }
+
+            if (color)
+                color.getElement(input, c);
+            vertices.set(color ? c : [1, 1, 1, 1], offset + VERTEX_OFFSET.color);
+
+            if (normal)
+                vertices.set(normal.getElement(input, n), offset + VERTEX_OFFSET.normal);
+
+            if (texcoord0)
+                vertices.set(texcoord0.getElement(input, t), offset + VERTEX_OFFSET.texcoord0);
+            if (texcoord1)
+                vertices.set(texcoord1.getElement(input, t), offset + VERTEX_OFFSET.texcoord1);
+
+            if (skinned)
+            {
+                this.vertexSkin(primitive, input, joints, weights);
+                vertices.set(joints, offset + VERTEX_OFFSET.joints);
+                vertices.set(weights, offset + VERTEX_OFFSET.weights);
+            }
+        }
+
+        if (flat)
+            this.faceNormals(vertices, vertexCount);
+        else
+            this.normalizeNormals(vertices, vertexCount);
+
+        const targets = primitive.listTargets();
+        let morph: Float32Array<ArrayBuffer> | null = null;
+        if (targets.length > 0)
+        {
+            morph = new Float32Array(targets.length * vertexCount * MORPH_SIZE);
+            targets.forEach((target, targetIndex) => 
+            {
+                const dp = target.getAttribute('POSITION');
+                const dn = target.getAttribute('NORMAL');
+
+                for (let v = 0; v < vertexCount; v++)
+                {
+                    const input = source ? source[v] : v;
+                    const offset = (targetIndex * vertexCount + v) * MORPH_SIZE;
+
+                    if (dp)
+                        morph!.set(dp.getElement(input, p), offset);
+
+                    if (dn)
+                        morph!.set(dn.getElement(input, n), offset + 4);
+                }
+            });
+        }
+
+        if (!vertices.every(Number.isFinite) || (morph && !morph.every(Number.isFinite)))
+            throw new Error("glTF Contains Non-Finite Vertex Data !!!");
+
+        return {
+            vertices,
+            indices,
+            material: materials.index(primitive.getMaterial()),
+            skinned,
+            targets: targets.length,
+            morph,
+            min,
+            max
+        };
+    }
+
+    private isSurface(primitive: Primitive): boolean
+    {
+        // Code
+        const mode = primitive.getMode();
+        return (
+            mode === Primitive.Mode.TRIANGLES || 
+            mode === Primitive.Mode.TRIANGLE_STRIP || 
+            mode === Primitive.Mode.TRIANGLE_FAN
+        );
+    }
+
+    private makeTriangles(primitive: Primitive, count: number): Uint32Array<ArrayBuffer>
+    {
+        // Code
+        const accessor = primitive.getIndices();
+
+        const source = accessor ? Uint32Array.from(accessor.getArray()!) : Uint32Array.from({length: count}, (_, i) => i);
+        if (source.some((i) => !Number.isInteger(i) || i < 0 || i >= count))
+            throw new Error("glTF Index Exceeds The POSITION Accessor !!!");
+
+        switch(primitive.getMode())
+        {
+            case Primitive.Mode.TRIANGLES:
+                if (source.length % 3 !== 0)
+                    throw new Error("Invalid glTF Triangle Index Count !!!");
+                return source;
+            
+            case Primitive.Mode.TRIANGLE_STRIP:
+            {
+                const triangles = new Uint32Array(Math.max(0, source.length - 2) * 3);
+                for (let i = 2; i < source.length; i++)
+                {
+                    const odd = i % 2;
+                    triangles.set([source[i - (odd ? 1 : 2)], source[i - (odd ? 2 : 1)], source[i]], (i - 2) * 3);
+                }
+                return triangles;
+            }
+
+            default: 
+            {
+                const triangles = new Uint32Array(Math.max(0, source.length - 2) * 3);
+                for (let i = 2; i < source.length; i++)
+                    triangles.set([source[0], source[i - 1], source[i]], (i - 2) * 3);
+                return triangles;
+            }
+        }
+    }
+
+    private vertexSkin(primitive: Primitive, index: number, joints: number[], weights: number[]) 
+    {
+        // Code
+        const pairs: [number, number][] = [];
+
+        for (let set = 0; ; set++)
+        {
+            const joints = primitive.getAttribute(`JOINTS_${set}`);
+            const weights = primitive.getAttribute(`WEIGHTS_${set}`);
+            if (!joints && !weights)
+                break;
+            else if (!joints || !weights)
+                throw new Error("glTF Skin Is Missing A Joint Or Weight Accessor !!!");
+
+            const ids = joints.getElement(index, [0, 0, 0, 0]);
+            const values = weights.getElement(index, [0, 0, 0, 0]);
+
+            for (let influence = 0; influence < 4; influence++)
+            {
+                if (values[influence] > 0)
+                    pairs.push([ids[influence], values[influence]]);
+            }
+        }
+
+        pairs.sort((a, b) => b[1] - a[1]);
+
+        const kept = pairs.slice(0, 4);
+        const total = kept.reduce((sum, [, w]) => sum + w, 0);
+
+        for (let k = 0; k < 4; k++)
+        {
+            joints[k] = kept[k]?.[0] ?? 0;
+            weights[k] = kept[k] && total > 0 ? kept[k][1] / total : 0;
+        }
+    }
+
+    private normalizeNormals(vertices: Float32Array, count: number)
+    {
+        // Code
+        for (let i = 0; i < count; i++)
+        {
+            const offset = i * GLTF_VERTEX_SIZE + VERTEX_OFFSET.normal;
+            const length = Math.hypot(vertices[offset], vertices[offset + 1], vertices[offset + 2]);
+            if (length > 0)
+            {
+                for (let j = 0; j < 3; j++)
+                    vertices[offset + j] /= length;
+            }
+            else
+                vertices.set([0, 1, 0], offset);
+        }
+    }
+
+    private faceNormals(vertices: Float32Array, count: number)
+    {
+        // Code
+        const at = (v: number, k: number) => vertices[v * GLTF_VERTEX_SIZE + k];
+        for (let v = 0; v < count; v += 3)
+        {
+            const e1 = [0, 1, 2].map((k) => at(v + 1, k) - at(v, k));
+            const e2 = [0, 1, 2].map((k) => at(v + 2, k) - at(v, k));
+
+            const cross = 
+            [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+
+            const length = Math.hypot(...cross);
+            const face = length > 0 ? cross.map((x) => x / length) : [0, 1, 0];
+            for (let k = 0; k < 3; k++)
+                vertices.set(face, (v + k) * GLTF_VERTEX_SIZE + VERTEX_OFFSET.normal);
+        }
+    }
+}
+
+class GltfAnimator
+{
+    // Code
+    public sample(
+        sampler: GltfSampler,
+        time: number,
+        out: Float32Array,
+        offset:number,
+        quaternion: boolean,
+        count = sampler.stride
+    )
+    {
+        // Code
+        const { input, output, interpolation, stride } = sampler;
+        const n = Math.min(count, stride);
+        const cubic = interpolation === 'CUBICSPLINE';
+
+        const value = (k: number) => (cubic ? (3 * k + 1) * stride : k * stride);
+        
+        const last = input.length - 1;
+        if (last === 0 || time <= input[0] || time >= input[last])
+        {
+            const k = (last === 0 || time <= input[0]) ? 0 : last;
+
+            for (let i = 0; i < n; i++)
+                out[offset + i] = output[value(k) + i];
+
+            if (quaternion)
+                this.normalizeQuat(out, offset);
+
+            return;
+        }
+
+        const k = this.findKey(input, time);
+
+        const t0 = input[k];
+        const t1 = input[k + 1];
+        const dt = t1 - t0;
+        const t = dt > 0 ? (time - t0) / dt : 0;
+
+        if (interpolation === 'STEP')
+        {
+            for (let i = 0; i < n; i++)
+                out[offset + i] = output[value(k) + i];
+            return;
+        }
+        
+        if (cubic)
+        {
+            const t2 = t * t;
+            const t3 = t2 * t;
+
+            const h00 = 2 * t3 - 3 * t2 + 1;
+            const h10 = (t3 - 2 * t2 + t) * dt;
+            const h01 = -2 * t3 + 3 * t2;
+            const h11 = (t3 - t2) * dt;
+
+            const v0 = value(k);
+            const b0 = v0 + stride;
+            const v1 = value(k + 1);
+            const a1 = v1 - stride;
+
+            for (let i = 0; i < n; i++)
+                out[offset + i] = h00 * output[v0 + i] + h10 * output[b0 + i] + h01 * output[v1 + i] + h11 * output[a1 + i];
+
+            if (quaternion)
+                this.normalizeQuat(out, offset);
+
+            return;
+        }
+
+        if (quaternion)
+        {
+            this.slerp(out, offset, output, value(k), value(k + 1), t);
+            return;
+        }
+        
+        for (let i = 0; i < n; i++)
+            out[offset + i] = output[value(k) + i] * (1 - t) + output[value(k + 1) + i] * t;
+    }
+
+    public findKey(input: Float32Array, time: number): number
+    {
+        // Code
+        let low = 0;
+        let high = input.length - 1;
+
+        while (low < high)
+        {
+            const mid = (low + high + 1) >> 1;
+            if (input[mid] <= time)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+
+        return low;
+    }
+
+    public normalizeQuat(q: Float32Array, o: number)
+    {
+        // Code
+        const length = Math.hypot(q[o], q[o + 1], q[o + 2], q[o + 3]);
+        if (length > 0)
+        {
+            for (let i = 0; i < 4; i++)
+                q[o + i] /= length;
+        }
+        else
+            q.set([0, 0, 0, 1], o);
+    }
+
+    public slerp(out: Float32Array, o: number, src: Float32Array, a: number, b: number, t: number)
+    {
+        // Code
+        let cos = src[a] * src[b] + src[a + 1] * src[b + 1] + src[a + 2] * src[b + 2] + src[a + 3] * src[b + 3];
+        const sign = cos < 0 ? -1 : 1;
+        cos *= sign;
+        
+        let wa: number, wb: number;
+        if (cos > 0.9995)
+        {
+            wa = 1 - t;
+            wb = t;
+        }
+        else
+        {
+            const angle = Math.acos(cos);
+            const sin = Math.sin(angle);
+            
+            wa = Math.sin((1 - t) * angle) / sin;
+            wb = Math.sin(t * angle) / sin;
+        }
+
+        for (let i = 0; i < 4; i++)
+            out[o + i] = wa * src[a + i] + wb * sign * src[b + i];
+
+        this.normalizeQuat(out, o);
+    }
+
+    public jointMatrices(
+        asset: GltfAsset,
+        skin: number,
+        world: Float32Array,
+        out: Float32Array,
+        offset = 0
+    )
+    {
+        // Code
+        const { joints, inverseBind } = asset.skins[skin];
+        joints.forEach((node, i) => {
+            mat4.multiply(
+                out.subarray(offset + i * 16, offset + i * 16 + 16),
+                world.subarray(node * 16, node * 16 + 16),
+                inverseBind.subarray(i * 16, i * 16 + 16)
+            );
+        });
+    }
+}
+
+//* Exports
 export class GltfModel
 {
     readonly draws: GltfDraw[] = [];
@@ -855,7 +1484,7 @@ export class GltfModel
         this.bindGroup = device.createBindGroup(
         {
             label: `${label} Model`,
-            layout: gltfLayouts(device).model,
+            layout: Gltf.GetBindGroupLayouts(device).model,
             entries: 
             [
                 this.drawRecordsBuffer,
@@ -899,7 +1528,7 @@ export class GltfModel
         const textures = new TextureCache(this.device, this.asset.images);
         this.textures = textures;
 
-        const layout = gltfLayouts(this.device).material;
+        const layout = Gltf.GetBindGroupLayouts(this.device).material;
         this.materialGroups = await Promise.all(
             this.asset.materials.map(async (material) => 
             {
@@ -925,6 +1554,48 @@ export class GltfModel
                 return this.device.createBindGroup({ label: material.name, layout, entries });
             })
         );
+    }
+
+    //* Drawing Related
+    nodeMatrix(node: number): Float32Array
+    {
+        // Code
+        return this.world.subarray(node * 16, node * 16 + 16);
+    }
+
+    drawCenter(draw: GltfDraw): [number, number, number]
+    {
+        // Code
+        const { min, max } = draw.primitive;
+        const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
+        const m = this.nodeMatrix(draw.node);
+        return [0, 1, 2].map((k) => m[k] * c[0] + m[4 + k] * c[1] + m[8 + k] * c[2] + m[12 + k]) as [number, number, number];
+    }
+
+    draw(pass: GPURenderPassEncoder, draws: readonly GltfDraw[] = this.opaque, groups: GltfShaderGroups = { material: 2, model: 3 })
+    {
+        // Code
+        pass.setVertexBuffer(0, this.vertexBuffer);
+        pass.setIndexBuffer(this.indexBuffer, "uint32");
+        pass.setBindGroup(groups.model, this.bindGroup);
+
+        let currentMaterial = -1;
+        for (const draw of draws)
+        {
+            if (draw.material !== currentMaterial)
+            {
+                pass.setBindGroup(groups.material, this.materialGroups[draw.material]);
+                currentMaterial = draw.material;
+            }
+
+            this.drawOne(pass, draw);
+        }
+    }
+
+    drawOne(pass: GPURenderPassEncoder, draw: GltfDraw)
+    {
+        // Code
+        pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.index);
     }
 
     //* Animation Playback
@@ -1035,7 +1706,7 @@ export class GltfModel
         const matrices = this.jointScratch;
         this.asset.skins.forEach((skin, s) => 
         {
-            jointMatrices(this.asset, s, this.world, matrices);
+            this.pose.gltfAnimator.jointMatrices(this.asset, s, this.world, matrices);
             for (let i = 0; i < skin.joints.length; i++)
                 this.jointData.set(matrices.subarray(i * 16, i * 16 + 16), (this.skinOffsets[s] + i) * 32);
         });
@@ -1080,48 +1751,6 @@ export class GltfModel
         this.poseVersion++;
     }
 
-    //* Drawing Related
-    nodeMatrix(node: number): Float32Array
-    {
-        // Code
-        return this.world.subarray(node * 16, node * 16 + 16);
-    }
-
-    drawCenter(draw: GltfDraw): [number, number, number]
-    {
-        // Code
-        const { min, max } = draw.primitive;
-        const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
-        const m = this.nodeMatrix(draw.node);
-        return [0, 1, 2].map((k) => m[k] * c[0] + m[4 + k] * c[1] + m[8 + k] * c[2] + m[12 + k]) as [number, number, number];
-    }
-
-    draw(pass: GPURenderPassEncoder, draws: readonly GltfDraw[] = this.opaque, groups: GltfShaderGroups = { material: 2, model: 3 })
-    {
-        // Code
-        pass.setVertexBuffer(0, this.vertexBuffer);
-        pass.setIndexBuffer(this.indexBuffer, "uint32");
-        pass.setBindGroup(groups.model, this.bindGroup);
-
-        let currentMaterial = -1;
-        for (const draw of draws)
-        {
-            if (draw.material !== currentMaterial)
-            {
-                pass.setBindGroup(groups.material, this.materialGroups[draw.material]);
-                currentMaterial = draw.material;
-            }
-
-            this.drawOne(pass, draw);
-        }
-    }
-
-    drawOne(pass: GPURenderPassEncoder, draw: GltfDraw)
-    {
-        // Code
-        pass.drawIndexed(draw.indexCount, 1, draw.firstIndex, draw.baseVertex, draw.index);
-    }
-
     destroy()
     {
         // Code
@@ -1131,839 +1760,253 @@ export class GltfModel
 
 }
 
-export function gltfShaderLibrary({ material, model }: GltfShaderGroups): string {
-  return /* wgsl */ `
-const GLTF_NO_SKIN: u32 = 0xffffffffu;
-
-// Matches gltfVertexLayout. instance_index carries the draw record index.
-struct GltfVertex {
-  @location(0) position: vec3f,
-  @location(1) normal: vec3f,
-  @location(2) uv0: vec2f,
-  @location(3) uv1: vec2f,
-  @location(4) color: vec4f,
-  @location(5) joints: vec4f,
-  @location(6) weights: vec4f,
-  @builtin(vertex_index) vertex: u32,
-  @builtin(instance_index) draw: u32,
-}
-
-struct GltfDraw {
-  node: u32,
-  joints: u32, // first joint matrix of the skin, or GLTF_NO_SKIN
-  morph: u32, // first morph vec4, target-major, two per vertex
-  targets: u32,
-  weights: u32, // current weights, then the previous frame's
-  firstVertex: u32,
-  vertexCount: u32,
-  pad: u32,
-}
-
-struct GltfMatrices {
-  current: mat4x4f,
-  previous: mat4x4f,
-}
-
-@group(${model}) @binding(0) var<storage, read> gltfDraws: array<GltfDraw>;
-@group(${model}) @binding(1) var<storage, read> gltfNodes: array<GltfMatrices>;
-@group(${model}) @binding(2) var<storage, read> gltfJoints: array<GltfMatrices>;
-@group(${model}) @binding(3) var<storage, read> gltfMorph: array<vec4f>;
-@group(${model}) @binding(4) var<storage, read> gltfWeights: array<f32>;
-
-struct GltfMaterial {
-  baseColor: vec4f,
-  emissive: vec4f, // rgb already scaled by KHR_materials_emissive_strength
-  factors: vec4f, // metallic, roughness, normal scale (0 without a map), occlusion strength
-  flags: vec4f, // alpha mode (0 opaque, 1 mask, 2 blend), alpha cutoff, double-sided
-  uv: array<vec4f, 10>, // per texture slot: two affine rows; row 0 w = texture coordinate set
-}
-
-@group(${material}) @binding(0) var<uniform> material: GltfMaterial;
-@group(${material}) @binding(1) var baseMap: texture_2d<f32>;
-@group(${material}) @binding(2) var baseSampler: sampler;
-@group(${material}) @binding(3) var metalMap: texture_2d<f32>;
-@group(${material}) @binding(4) var metalSampler: sampler;
-@group(${material}) @binding(5) var normalMap: texture_2d<f32>;
-@group(${material}) @binding(6) var normalSampler: sampler;
-@group(${material}) @binding(7) var aoMap: texture_2d<f32>;
-@group(${material}) @binding(8) var aoSampler: sampler;
-@group(${material}) @binding(9) var emissiveMap: texture_2d<f32>;
-@group(${material}) @binding(10) var emissiveSampler: sampler;
-
-const GLTF_BASE = 0u;
-const GLTF_METAL_ROUGH = 1u;
-const GLTF_NORMAL = 2u;
-const GLTF_OCCLUSION = 3u;
-const GLTF_EMISSIVE = 4u;
-
-// Texture coordinate of a material slot, after KHR_texture_transform.
-fn gltfUV(slot: u32, uv0: vec2f, uv1: vec2f) -> vec2f {
-  let r0 = material.uv[slot * 2u];
-  let r1 = material.uv[slot * 2u + 1u];
-  let uv = vec3f(select(uv0, uv1, r0.w > 0.5), 1.0);
-  return vec2f(dot(r0.xyz, uv), dot(r1.xyz, uv));
-}
-
-struct GltfPose {
-  world: vec3f,
-  normal: vec3f, // world space, not normalized
-  previous: vec3f, // world position in the previous frame's pose
-  // +1, or -1 when the transform mirrors geometry (so front faces swap).
-  handedness: f32,
-}
-
-fn gltfPose(v: GltfVertex) -> GltfPose {
-  let d = gltfDraws[v.draw];
-  var position = v.position;
-  var normal = v.normal;
-  var previous = v.position;
-  if (d.targets > 0u) {
-    let local = v.vertex - d.firstVertex;
-    for (var t = 0u; t < d.targets; t++) {
-      let w = gltfWeights[d.weights + t];
-      let wp = gltfWeights[d.weights + d.targets + t];
-      let base = d.morph + (t * d.vertexCount + local) * 2u;
-      let dp = gltfMorph[base].xyz;
-      position += w * dp;
-      previous += wp * dp;
-      normal += w * gltfMorph[base + 1u].xyz;
-    }
-  }
-  var m: mat4x4f;
-  var mp: mat4x4f;
-  if (d.joints == GLTF_NO_SKIN) {
-    m = gltfNodes[d.node].current;
-    mp = gltfNodes[d.node].previous;
-  } else {
-    for (var k = 0u; k < 4u; k++) {
-      let w = v.weights[k];
-      if (w > 0.0) {
-        let joint = gltfJoints[d.joints + u32(v.joints[k])];
-        m += joint.current * w;
-        mp += joint.previous * w;
-      }
-    }
-  }
-  // Cofactor matrix: the inverse transpose up to the sign and size of the determinant.
-  let a = m[0].xyz;
-  let b = m[1].xyz;
-  let c = m[2].xyz;
-  let cofactor = mat3x3f(cross(b, c), cross(c, a), cross(a, b));
-  let handedness = select(1.0, -1.0, dot(a, cofactor[0]) < 0.0);
-  return GltfPose(
-    (m * vec4f(position, 1.0)).xyz,
-    cofactor * normal * handedness,
-    (mp * vec4f(previous, 1.0)).xyz,
-    handedness,
-  );
-}
-`;
-}
-
-export async function loadGltf(device: GPUDevice, url: string | URL) 
+export class Gltf
 {
-    // Code
-    let asset: GltfAsset;
-
-    try
+    public static VertexLayout: GPUVertexBufferLayout = 
     {
-        asset = await readGltfAsset(url);
-    }
-    catch(cause)
-    {
-        throw new Error(`Error Occurred While Loading glTF ${String(url)}: ${String(cause)}`, { cause });
-    }
-
-    let label = String(url).split('/').at(-1) ?? "glTF";
-
-    return GltfModel.create(device, asset, label);
-
-}
-
-// Function Definitions
-export function gltfIO(): WebIO
-{
-    // Code
-    return new WebIO().registerExtensions([KHRTextureTransform, KHRMaterialsEmissiveStrength, KHRMeshQuantization]);
-}
-
-//* Read a .gltf (along with external buffers and images) or a .glb from a URL
-export async function readGltfAsset(url: string | URL): Promise<GltfAsset>
-{
-    // Code
-    return decodeGltf(await gltfIO().read(String(url)));
-}
-
-//* Decode a .glb in memory
-export async function decodeGlb(buffer: ArrayBuffer | Uint8Array): Promise<GltfAsset>
-{
-    // Code
-    return decodeGltf(await gltfIO().readBinary(new Uint8Array(buffer)));
-}
-
-export function decodeGltf(document: Document): GltfAsset
-{
-    // Code
-    const root = document.getRoot();
-    
-    const scene = root.getDefaultScene() ?? root.listScenes()[0];
-    if (!scene)
-        throw new Error("glTF Has No Scene To Render !!!");
-
-    const nodeIndex = new Indexer<Node>(root.listNodes());
-    const meshIndex = new Indexer<Mesh>(root.listMeshes());
-    const skinIndex = new Indexer(root.listSkins());
-    const images = new Indexer<Texture>();
-    const materials = new MaterialTable(images);
-
-    //! Nodes
-    const nodes: GltfNode[] = nodeIndex.items.map((node) => 
-    {
-        const mesh = node.getMesh();
-        const nodeWeights = node.getWeights();
-        const weights = nodeWeights.length ? nodeWeights : (mesh?.getWeights() ?? []);
-
-        return {
-            name: node.getName(),
-            translation: [...node.getTranslation()],
-            rotation: [...node.getRotation()],
-            scale: [...node.getScale()],
-            parent: nodeIndex.get(node.getParentNode()),
-            children: node.listChildren().map((child) => nodeIndex.get(child)),
-            mesh: meshIndex.get(mesh),
-            skin: skinIndex.get(node.getSkin()),
-            weights: [...weights]
-        };
-    });
-
-    //* Depth-First Pre-Order Traversal
-    const order: number[] = [];
-    const visit = (index: number) =>
-    {
-        order.push(index);
-        for (const child of nodes[index].children)
-            visit(child); 
-    };
-
-    for (let i = 0; i < nodes.length; i++)
-        if (nodes[i].parent < 0)
-            visit(i);
-
-    //! Meshes
-    const meshes: GltfMesh[] = meshIndex.items.map((mesh) => 
-    ({   
-        name: mesh.getName(),
-        weights: [...mesh.getWeights()],
-        primitives: mesh.listPrimitives().filter((primitive) => isSurface(primitive)).map((primtive) => decodePrimitive(primtive, materials))
-    }));
-
-    for (const node of nodes)
-    {
-        if (node.mesh < 0)
-            continue;
-
-        const targets = Math.max(0, ...meshes[node.mesh].primitives.map((p) => p.targets));
-        node.weights = Array.from({ length: targets }, (_, i) => node.weights[i] ?? 0);
-    }
-
-    //! Skins
-    const skins: GltfSkin[] = skinIndex.items.map((skin) => 
-    {
-        const joints = skin.listJoints().map((joint) => nodeIndex.get(joint));
-        const matrices = skin.getInverseBindMatrices();
-        const inverseBind = new Float32Array(joints.length * 16);
-        for (let j = 0; j < joints.length; j++)
-        {
-            if (matrices)
-                inverseBind.set(matrices.getElement(j, new Array<number>(16)), j * 16);
-            else
-                inverseBind.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], j * 16);
-        }
-
-        return {
-            name: skin.getName(),
-            joints,
-            inverseBind
-        }
-    });
-
-    //! Animations
-    const animations: GltfAnimation[] = root.listAnimations().map((animation, index) => 
-    {
-        const samplers = new Map<object, GltfSampler>();
-        const channels: GltfChannel[] = [];
-        for (const channel of animation.listChannels())
-        {
-            const target = channel.getTargetNode();
-            const source = channel.getSampler();
-            const path = channel.getTargetPath() as GltfTargetPath | null;
-            if (!target || !source || !path)
-                continue;
-
-            let sampler = samplers.get(source);
-            if (!sampler)
-            {
-                const input = source.getInput();
-                const output = source.getOutput();
-                if (!input || !output)
-                    throw new Error("glTF Animation Sampler Is Missing Data !!!");
-
-                const interpolation = (source.getInterpolation() ?? "LINEAR") as GltfInterpolation;
-                const keys = input.getCount();
-                const values = floats(output);
-                const perKey = interpolation === "CUBICSPLINE" ? 3 : 1;
-
-                sampler = 
-                {   
-                    input: floats(input),
-                    output: values,
-                    interpolation,
-                    stride: values.length / (keys * perKey)
-                };
-
-                if (!Number.isInteger(sampler.stride) || keys === 0)
-                    throw new Error("glTF Animation Sampler Output Does Not Match Its Input !!!");
-
-                samplers.set(source, sampler);
-            }
-
-            channels.push(
-            {
-                node: nodeIndex.get(target),
-                path,
-                sampler
-            });
-        }
-
-        const duration = Math.max(0, ...channels.map((c) => c.sampler.input.at(-1) ?? 0));
-
-        return {
-            name: animation.getName() || `Animation ${index}`,
-            channels,
-            duration
-        }
-    });
-
-    const roots = scene.listChildren().map((node) => nodeIndex.get(node));
-    const drawn = roots.some(function hasMesh(index: number): boolean
-    {
-        const { mesh, children } = nodes[index];
-        return (mesh >= 0 && meshes[mesh].primitives.length > 0) || children.some(hasMesh);
-    });
-    if (!drawn)
-        throw new Error("glTF Scene Contains No Triangle Surfaces !!!");
-
-    const imageData = images.items.map((texture) => {
-        const data = texture.getImage();
-        if (!data)
-            throw new Error(`glTF Texture : ${texture.getName()} Has No Image Data !!!`);
-        return {
-            data: Uint8Array.from(data),
-            mimeType: texture.getMimeType()
-        }
-    });
-
-    return {
-        nodes,
-        roots,
-        order,
-        meshes,
-        materials: materials.list,
-        images: imageData,
-        skins,
-        animations
-    };
-}
-
-function floats(accessor: Accessor): Float32Array<ArrayBuffer>
-{
-    // Code
-    const array = accessor.getArray();
-    if (!array)
-        throw new Error("glTF Accessor Has No Data !!!");
-
-    if (array instanceof Float32Array && !accessor.getNormalized())
-        return Float32Array.from(array);
-
-    const size = accessor.getElementSize();
-    const out = new Float32Array(accessor.getCount() * size);
-    const element = new Array<number>(size);
-    for (let i = 0; i < accessor.getCount(); i++)
-        out.set(accessor.getElement(i, element), i * size);
-
-    return out;
-}
-
-function decodePrimitive(primitive: Primitive, materials: MaterialTable): GltfPrimitive
-{
-    // Code
-    const position = primitive.getAttribute('POSITION');
-    if (!position || position.getType() !== 'VEC3')
-        throw new Error("glTF Primitive Does Not Have VEC3 POSITION !!!")
-
-    const color = primitive.getAttribute('COLOR_0');
-    const normal = primitive.getAttribute('NORMAL');
-    const texcoord0 = primitive.getAttribute('TEXCOORD_0');
-    const texcoord1 = primitive.getAttribute('TEXCOORD_1');
-    const skinned = Boolean(primitive.getAttribute('JOINTS_0'));
-
-    const count = position.getCount();
-    const triangles = makeTriangles(primitive, count);
-
-    //* Without NORMALS, glTF needs flat shading
-    const flat = !normal;
-    const source = flat ? triangles : null;
-    const vertexCount = flat ? triangles.length : count;
-    const indices = flat ? Uint32Array.from(triangles, (_, i) => i) : triangles;
-    const vertices = new Float32Array(vertexCount * GLTF_VERTEX_SIZE);
-    const p = [0, 0, 0];
-    const c = [1, 1, 1, 1];
-    const n = [0, 0, 0];
-    const t = [0, 0];
-    const joints = [0, 0, 0, 0];
-    const weights = [0, 0, 0, 0];
-    const min: [number, number, number] = [Infinity, Infinity, Infinity];
-    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-
-    for (let v = 0; v < vertexCount; v++)
-    {
-        const input = source ? source[v] : v;
-        const offset = v * GLTF_VERTEX_SIZE;
-        position.getElement(input, p);
-        vertices.set(p, offset + VERTEX_OFFSET.position);
-
-        for (let k = 0; k < 3; k++)
-        {
-            min[k] = Math.min(min[k], p[k]);
-            max[k] = Math.max(max[k], p[k]);
-        }
-
-        if (color)
-            color.getElement(input, c);
-        vertices.set(color ? c : [1, 1, 1, 1], offset + VERTEX_OFFSET.color);
-
-        if (normal)
-            vertices.set(normal.getElement(input, n), offset + VERTEX_OFFSET.normal);
-
-        if (texcoord0)
-            vertices.set(texcoord0.getElement(input, t), offset + VERTEX_OFFSET.texcoord0);
-        if (texcoord1)
-            vertices.set(texcoord1.getElement(input, t), offset + VERTEX_OFFSET.texcoord1);
-
-        if (skinned)
-        {
-            vertexSkin(primitive, input, joints, weights);
-            vertices.set(joints, offset + VERTEX_OFFSET.joints);
-            vertices.set(weights, offset + VERTEX_OFFSET.weights);
-        }
-    }
-
-    if (flat)
-        faceNormals(vertices, vertexCount);
-    else
-        normalizeNormals(vertices, vertexCount);
-
-    const targets = primitive.listTargets();
-    let morph: Float32Array<ArrayBuffer> | null = null;
-    if (targets.length > 0)
-    {
-        morph = new Float32Array(targets.length * vertexCount * MORPH_SIZE);
-        targets.forEach((target, targetIndex) => 
-        {
-            const dp = target.getAttribute('POSITION');
-            const dn = target.getAttribute('NORMAL');
-
-            for (let v = 0; v < vertexCount; v++)
-            {
-                const input = source ? source[v] : v;
-                const offset = (targetIndex * vertexCount + v) * MORPH_SIZE;
-
-                if (dp)
-                    morph!.set(dp.getElement(input, p), offset);
-
-                if (dn)
-                    morph!.set(dn.getElement(input, n), offset + 4);
-            }
-        });
-    }
-
-    if (!vertices.every(Number.isFinite) || (morph && !morph.every(Number.isFinite)))
-        throw new Error("glTF Contains Non-Finite Vertex Data !!!");
-
-    return {
-        vertices,
-        indices,
-        material: materials.index(primitive.getMaterial()),
-        skinned,
-        targets: targets.length,
-        morph,
-        min,
-        max
-    };
-}
-
-function isSurface(primitive: Primitive): boolean
-{
-    // Code
-    const mode = primitive.getMode();
-    return (
-        mode === Primitive.Mode.TRIANGLES || 
-        mode === Primitive.Mode.TRIANGLE_STRIP || 
-        mode === Primitive.Mode.TRIANGLE_FAN
-    );
-}
-
-function makeTriangles(primitive: Primitive, count: number): Uint32Array<ArrayBuffer>
-{
-    // Code
-    const accessor = primitive.getIndices();
-
-    const source = accessor ? Uint32Array.from(accessor.getArray()!) : Uint32Array.from({length: count}, (_, i) => i);
-    if (source.some((i) => !Number.isInteger(i) || i < 0 || i >= count))
-        throw new Error("glTF Index Exceeds The POSITION Accessor !!!");
-
-    switch(primitive.getMode())
-    {
-        case Primitive.Mode.TRIANGLES:
-            if (source.length % 3 !== 0)
-                throw new Error("Invalid glTF Triangle Index Count !!!");
-            return source;
-        
-        case Primitive.Mode.TRIANGLE_STRIP:
-        {
-            const triangles = new Uint32Array(Math.max(0, source.length - 2) * 3);
-            for (let i = 2; i < source.length; i++)
-            {
-                const odd = i % 2;
-                triangles.set([source[i - (odd ? 1 : 2)], source[i - (odd ? 2 : 1)], source[i]], (i - 2) * 3);
-            }
-            return triangles;
-        }
-
-        default: 
-        {
-            const triangles = new Uint32Array(Math.max(0, source.length - 2) * 3);
-            for (let i = 2; i < source.length; i++)
-                triangles.set([source[0], source[i - 1], source[i]], (i - 2) * 3);
-            return triangles;
-        }
-    }
-}
-
-function vertexSkin(primitive: Primitive, index: number, joints: number[], weights: number[]) 
-{
-    // Code
-    const pairs: [number, number][] = [];
-
-    for (let set = 0; ; set++)
-    {
-        const joints = primitive.getAttribute(`JOINTS_${set}`);
-        const weights = primitive.getAttribute(`WEIGHTS_${set}`);
-        if (!joints && !weights)
-            break;
-        else if (!joints || !weights)
-            throw new Error("glTF Skin Is Missing A Joint Or Weight Accessor !!!");
-
-        const ids = joints.getElement(index, [0, 0, 0, 0]);
-        const values = weights.getElement(index, [0, 0, 0, 0]);
-
-        for (let influence = 0; influence < 4; influence++)
-        {
-            if (values[influence] > 0)
-                pairs.push([ids[influence], values[influence]]);
-        }
-    }
-
-    pairs.sort((a, b) => b[1] - a[1]);
-
-    const kept = pairs.slice(0, 4);
-    const total = kept.reduce((sum, [, w]) => sum + w, 0);
-
-    for (let k = 0; k < 4; k++)
-    {
-        joints[k] = kept[k]?.[0] ?? 0;
-        weights[k] = kept[k] && total > 0 ? kept[k][1] / total : 0;
-    }
-}
-
-function uvTransform(info: TextureInfo | null): number[]
-{
-    // Code
-    const transform = info?.getExtension<Transform>('KHR_texture_transform') ?? null;
-
-    const set = transform?.getTexCoord() ?? info?.getTexCoord() ?? 0;
-    if (set > 1)
-        throw new Error(`glTF TEXCOORD_${set}Is Not Supported !!!`);
-
-    if (!transform)
-        return [1, 0, 0, set, 0, 1, 0, 0];
-
-    const [ox, oy] = transform.getOffset();
-    const [sx, sy] = transform.getScale();
-    const c = Math.cos(transform.getRotation());
-    const s = Math.sin(transform.getRotation());
-
-    return [
-        c * sx,
-        s * sy,
-        ox,
-        set,
-        -s * sx,
-        c * sy,
-        oy,
-        0
-    ];
-}
-
-function normalizeNormals(vertices: Float32Array, count: number)
-{
-    // Code
-    for (let i = 0; i < count; i++)
-    {
-        const offset = i * GLTF_VERTEX_SIZE + VERTEX_OFFSET.normal;
-        const length = Math.hypot(vertices[offset], vertices[offset + 1], vertices[offset + 2]);
-        if (length > 0)
-        {
-            for (let j = 0; j < 3; j++)
-                vertices[offset + j] /= length;
-        }
-        else
-            vertices.set([0, 1, 0], offset);
-    }
-}
-
-function faceNormals(vertices: Float32Array, count: number)
-{
-    // Code
-    const at = (v: number, k: number) => vertices[v * GLTF_VERTEX_SIZE + k];
-    for (let v = 0; v < count; v += 3)
-    {
-        const e1 = [0, 1, 2].map((k) => at(v + 1, k) - at(v, k));
-        const e2 = [0, 1, 2].map((k) => at(v + 2, k) - at(v, k));
-
-        const cross = 
+        arrayStride: GLTF_VERTEX_SIZE * 4,
+        attributes: 
         [
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        ];
+            { shaderLocation: 0, offset: VERTEX_OFFSET.position * 4, format: 'float32x3' },
+            { shaderLocation: 1, offset: VERTEX_OFFSET.color * 4, format: 'float32x4' },
+            { shaderLocation: 2, offset: VERTEX_OFFSET.normal * 4, format: 'float32x3' },
+            { shaderLocation: 3, offset: VERTEX_OFFSET.texcoord0 * 4, format: 'float32x2' },
+            { shaderLocation: 4, offset: VERTEX_OFFSET.texcoord1 * 4, format: 'float32x2' },
+            { shaderLocation: 5, offset: VERTEX_OFFSET.joints * 4, format: 'float32x4' },
+            { shaderLocation: 6, offset: VERTEX_OFFSET.weights * 4, format: 'float32x4' }
+        ]
+    };
 
-        const length = Math.hypot(...cross);
-        const face = length > 0 ? cross.map((x) => x / length) : [0, 1, 0];
-        for (let k = 0; k < 3; k++)
-            vertices.set(face, (v + k) * GLTF_VERTEX_SIZE + VERTEX_OFFSET.normal);
-    }
-}
-
-//* Animation Related Functions
-function sampleAnimation(
-    sampler: GltfSampler,
-    time: number,
-    out: Float32Array,
-    offset:number,
-    quaternion: boolean,
-    count = sampler.stride
-)
-{
     // Code
-    const { input, output, interpolation, stride } = sampler;
-    const n = Math.min(count, stride);
-    const cubic = interpolation === 'CUBICSPLINE';
-
-    const value = (k: number) => (cubic ? (3 * k + 1) * stride : k * stride);
-    
-    const last = input.length - 1;
-    if (last === 0 || time <= input[0] || time >= input[last])
+    static async Load(device: GPUDevice, url: string | URL): Promise<GltfModel>
     {
-        const k = (last === 0 || time <= input[0]) ? 0 : last;
+        // Code
+        let asset: GltfAsset;
+        let gltfWrapper = new GltfTransformWrapper();
 
-        for (let i = 0; i < n; i++)
-            out[offset + i] = output[value(k) + i];
+        try
+        {
+            asset = await gltfWrapper.readGltfAsset(url);
+        }
+        catch(cause)
+        {
+            throw new Error(`Error Occurred While Loading glTF ${String(url)}: ${String(cause)}`, { cause });
+        }
 
-        if (quaternion)
-            normalizeQuat(out, offset);
-
-        return;
+        return GltfModel.create(device, asset, String(url).split('/').at(-1) ?? "glTF");
     }
 
-    const k = findKey(input, time);
-
-    const t0 = input[k];
-    const t1 = input[k + 1];
-    const dt = t1 - t0;
-    const t = dt > 0 ? (time - t0) / dt : 0;
-
-    if (interpolation === 'STEP')
+    static ShaderLibrary({ material, model }: GltfShaderGroups): string
     {
-        for (let i = 0; i < n; i++)
-            out[offset + i] = output[value(k) + i];
-        return;
-    }
-    
-    if (cubic)
-    {
-        const t2 = t * t;
-        const t3 = t2 * t;
+        // Code
+        const GLTF_SHADER = 
+        `
+            const GLTF_NO_SKIN: u32 = 0xffffffffu;
+            const GLTF_BASE = 0u;
+            const GLTF_METAL_ROUGH = 1u;
+            const GLTF_NORMAL = 2u;
+            const GLTF_OCCLUSION = 3u;
+            const GLTF_EMISSIVE = 4u;
 
-        const h00 = 2 * t3 - 3 * t2 + 1;
-        const h10 = (t3 - 2 * t2 + t) * dt;
-        const h01 = -2 * t3 + 3 * t2;
-        const h11 = (t3 - t2) * dt;
-
-        const v0 = value(k);
-        const b0 = v0 + stride;
-        const v1 = value(k + 1);
-        const a1 = v1 - stride;
-
-        for (let i = 0; i < n; i++)
-            out[offset + i] = h00 * output[v0 + i] + h10 * output[b0 + i] + h01 * output[v1 + i] + h11 * output[a1 + i];
-
-        if (quaternion)
-            normalizeQuat(out, offset);
-
-        return;
-    }
-
-    if (quaternion)
-    {
-        slerp(out, offset, output, value(k), value(k + 1), t);
-        return;
-    }
-    
-    for (let i = 0; i < n; i++)
-        out[offset + i] = output[value(k) + i] * (1 - t) + output[value(k + 1) + i] * t;
-}
-
-function findKey(input: Float32Array, time: number): number
-{
-    // Code
-    let low = 0;
-    let high = input.length - 1;
-
-    while (low < high)
-    {
-        const mid = (low + high + 1) >> 1;
-        if (input[mid] <= time)
-            low = mid;
-        else
-            high = mid - 1;
-    }
-
-    return low;
-}
-
-function normalizeQuat(q: Float32Array, o: number)
-{
-    // Code
-    const length = Math.hypot(q[o], q[o + 1], q[o + 2], q[o + 3]);
-    if (length > 0)
-    {
-        for (let i = 0; i < 4; i++)
-            q[o + i] /= length;
-    }
-    else
-        q.set([0, 0, 0, 1], o);
-}
-
-function slerp(out: Float32Array, o: number, src: Float32Array, a: number, b: number, t: number)
-{
-    // Code
-    let cos = src[a] * src[b] + src[a + 1] * src[b + 1] + src[a + 2] * src[b + 2] + src[a + 3] * src[b + 3];
-    const sign = cos < 0 ? -1 : 1;
-    cos *= sign;
-    
-    let wa: number, wb: number;
-    if (cos > 0.9995)
-    {
-        wa = 1 - t;
-        wb = t;
-    }
-    else
-    {
-        const angle = Math.acos(cos);
-        const sin = Math.sin(angle);
-        
-        wa = Math.sin((1 - t) * angle) / sin;
-        wb = Math.sin(t * angle) / sin;
-    }
-
-    for (let i = 0; i < 4; i++)
-        out[o + i] = wa * src[a + i] + wb * sign * src[b + i];
-
-    normalizeQuat(out, o);
-}
-
-// Skinning matrices of a skin
-function jointMatrices(
-    asset: GltfAsset,
-    skin: number,
-    world: Float32Array,
-    out: Float32Array,
-    offset = 0
-)
-{
-    // Code
-    const { joints, inverseBind } = asset.skins[skin];
-    joints.forEach((node, i) => {
-        mat4.multiply(
-            out.subarray(offset + i * 16, offset + i * 16 + 16),
-            world.subarray(node * 16, node * 16 + 16),
-            inverseBind.subarray(i * 16, i * 16 + 16)
-        );
-    });
-}
-
-//* WebGPU Binding Functions
-export function gltfLayouts(device: GPUDevice): GltfLayouts
-{
-    // Code
-    let layouts = layoutCache.get(device);
-    if (!layouts)
-    {
-        const material: GPUBindGroupLayoutEntry[] = 
-        [
+            // Matches Gltf.VertexLayout
+            struct GltfVertex
             {
-                binding: 0,
-                visibility: GPUShaderStage.FRAGMENT,
-                buffer: 
+                @location(0) position: vec3f,
+                @location(1) color: vec4f,
+                @location(2) normal: vec3f,
+                @location(3) texcoord0: vec2f,
+                @location(4) texcoord1: vec2f,
+                @location(5) joints: vec4f,
+                @location(6) weights: vec4f,
+                @builtin(vertex_index) vertexIndex: u32,
+                @builtin(instance_index) drawIndex: u32
+            }
+
+            struct GltfDraw
+            {
+                node: u32,
+                joints: u32,                    // 1st Joint matrix of the skin / GLTF_NO_SKIN
+                morph: u32,                     // 1st Morph vec4
+                targets: u32,
+                weights: u32,
+                firstVertex: u32,
+                vertexCount: u32,
+                padding: u32
+            }
+
+            struct GltfMatrices
+            {
+                current: mat4x4f,
+                previous: mat4x4f
+            }
+
+            struct GltfMaterial
+            {
+                baseColor: vec4f,
+                emissive: vec4f,                // RGB scaled using KHR_materials_emissive_strength
+                factors: vec4f,                 // Metallic, Roughness, Normal Scale, Occlusion Strength
+                flags: vec4f,                   // Alpha Mode (0: Opaque, 1: Mask, 2: Blend), Alpha Cut-Off, Double-Sided
+                texcoord: array<vec4f, 10>      // Per-Texture Slot
+            }
+
+            struct GltfPose
+            {
+                world: vec3f,
+                normal: vec3f,                  // World Space
+                previous: vec3f,                // World Position in previous frame's pose
+                handedness: f32                 // +1 / -1 when the transform mirros geometry
+            }
+
+            @group(${model}) @binding(0) var<storage, read> gltfDraws: array<GltfDraw>;
+            @group(${model}) @binding(1) var<storage, read> gltfNodes: array<GltfMatrices>;
+            @group(${model}) @binding(2) var<storage, read> gltfJoints: array<GltfMatrices>;
+            @group(${model}) @binding(3) var<storage, read> gltfMorph: array<vec4f>;
+            @group(${model}) @binding(4) var<storage, read> gltfWeights: array<f32>;
+
+            @group(${material}) @binding(0) var<uniform> material: GltfMaterial;
+
+            @group(${material}) @binding(1) var baseMap: texture_2d<f32>;
+            @group(${material}) @binding(2) var baseSampler: sampler;
+
+            @group(${material}) @binding(3) var metalMap: texture_2d<f32>;
+            @group(${material}) @binding(4) var metalSampler: sampler;
+
+            @group(${material}) @binding(5) var normalMap: texture_2d<f32>;
+            @group(${material}) @binding(6) var normalSampler: sampler;
+
+            @group(${material}) @binding(7) var ambientOcclusionMap: texture_2d<f32>;
+            @group(${material}) @binding(8) var ambientOcclusionSampler: sampler;
+
+            @group(${material}) @binding(9) var emissiveMap: texture_2d<f32>;
+            @group(${material}) @binding(10) var emissiveSampler: sampler;
+
+            // Get the texture coordinate of a material slot after KHR_texture_transform
+            fn gltfTexcoord(slot: u32, texcoord0: vec2f, texcoord1: vec2f) -> vec2f
+            {
+                // Code
+                let r0 = material.texcoord[slot * 2u];
+                let r1 = material.texcoord[slot * 2u + 1u];
+                let texVec3 = vec3f(select(texcoord0, texcoord1, r0.w > 0.5), 1.0);
+
+                return vec2f(dot(r0.xyz, texVec3), dot(r1.xyz, texVec3));
+            }
+
+            fn gltfPose(vertex: GltfVertex) -> GltfPose
+            {
+                // Code
+                var position = vertex.position;
+                var normal = vertex.normal;
+                var previous = vertex.position;
+                var currentMatrix: mat4x4f;
+                var previousMatrix: mat4x4f;
+
+                let currentDraw = gltfDraws[vertex.drawIndex];
+                if (currentDraw.targets > 0u)
                 {
-                    type: 'uniform'
+                    let local = vertex.vertexIndex - currentDraw.firstVertex;
+                    for (var i = 0u; i < currentDraw.targets; i++)
+                    {
+                        let w = gltfWeights[currentDraw.weights + i];
+                        let wp = gltfWeights[currentDraw.weights + currentDraw.targets + i];
+                        let base = currentDraw.morph + (i * currentDraw.vertexCount + local) * 2u;
+                        let dp = gltfMorph[base].xyz;
+
+                        position += w * dp;
+                        previous += wp * dp;
+                        normal += w * gltfMorph[base + 1u].xyz;
+                    }
                 }
-            },
-        ];
 
-        TEXTURE_SLOTS.forEach((_, slot) => 
-        {
-            material.push(
+                if (currentDraw.joints == GLTF_NO_SKIN)
                 {
-                    binding: slot * 2 + 1,
-                    visibility: GPUShaderStage.FRAGMENT,
-                    texture: {}
-                },
+                    currentMatrix = gltfNodes[currentDraw.node].current;
+                    previousMatrix = gltfNodes[currentDraw.node].previous;
+                }
+                else
                 {
-                    binding: slot * 2 + 2,
-                    visibility: GPUShaderStage.FRAGMENT,
-                    sampler: {}
-                },
-            );
-        });
+                    for (var i = 0u; i < 4u; i++)
+                    {
+                        let weight = vertex.weights[i];
+                        if (weight > 0.0)
+                        {
+                            let joint = gltfJoints[currentDraw.joints + u32(vertex.joints[i])];
+                            currentMatrix += joint.current * weight;
+                            previousMatrix += joint.previous * weight;
+                        }
+                    }
+                }
 
-        layouts = 
-        {
-            material: device.createBindGroupLayout({ label: "glTF material", entries: material }),
-            model: device.createBindGroupLayout({
-                label: "glTF model",
-                entries: [0, 1, 2, 3, 4].map((binding) => ({
-                    binding,
-                    visibility: GPUShaderStage.VERTEX,
-                    buffer: { type: 'read-only-storage' as const }
-                }))
-            })
-        };
+                // Co-factor Matrix
+                let a = currentMatrix[0].xyz;
+                let b = currentMatrix[1].xyz;
+                let c = currentMatrix[2].xyz;
+                let coFactor = mat3x3f(cross(b, c), cross(c, a), cross(a, b));
+                let handedness = select(1.0, -1.0, dot(a, coFactor[0]) < 0.0);
 
-        layoutCache.set(device, layouts);
+                return GltfPose(
+                    (currentMatrix * vec4(position, 1.0)).xyz,      // World
+                    coFactor * normal * handedness,                 // Normal
+                    (previousMatrix * vec4f(previous, 1.0)).xyz,    // Previous
+                    handedness                                      // Handedness
+                );
+            }
+        `;
+
+        return GLTF_SHADER;
     }
 
-    return layouts;
+    static GetBindGroupLayouts(device: GPUDevice): GltfLayouts
+    {
+        // Code
+        let layouts = layoutCache.get(device);
+        if (!layouts)
+        {
+            const material: GPUBindGroupLayoutEntry[] = 
+            [
+                {
+                    binding: 0,
+                    visibility: GPUShaderStage.FRAGMENT,
+                    buffer: 
+                    {
+                        type: 'uniform'
+                    }
+                },
+            ];
+
+            TEXTURE_SLOTS.forEach((_, slot) => 
+            {
+                material.push(
+                    {
+                        binding: slot * 2 + 1,
+                        visibility: GPUShaderStage.FRAGMENT,
+                        texture: {}
+                    },
+                    {
+                        binding: slot * 2 + 2,
+                        visibility: GPUShaderStage.FRAGMENT,
+                        sampler: {}
+                    },
+                );
+            });
+
+            layouts = 
+            {
+                material: device.createBindGroupLayout({ label: "glTF material", entries: material }),
+                model: device.createBindGroupLayout({
+                    label: "glTF model",
+                    entries: [0, 1, 2, 3, 4].map((binding) => ({
+                        binding,
+                        visibility: GPUShaderStage.VERTEX,
+                        buffer: { type: 'read-only-storage' as const }
+                    }))
+                })
+            };
+
+            layoutCache.set(device, layouts);
+        }
+
+        return layouts;
+    }
 }
+
 

@@ -1,4 +1,4 @@
-import { ImGui, ImGuiImplWeb, ImGuiImplWGPU, ImVec2, ImGuiCond, ImGuiTreeNodeFlags } from "@mori2003/jsimgui";
+import { ImGui, ImGuiImplWeb, ImGuiImplWGPU, ImVec2, ImGuiCond, ImGuiTreeNodeFlags, ImGuiCol } from "@mori2003/jsimgui";
 
 export class Overlay
 {
@@ -96,7 +96,7 @@ export class Overlay
         ImGui.Text(`FPS : ${this.stats.currentFPS.toFixed(1)}`);
         ImGui.Text(`Frame Time : ${this.stats.smoothedFrameTime.toFixed(3)} ms`);
         ImGui.Text(`Min / Max / Avg FPS : ${this.stats.frameCount > 0 ? this.stats.minFPS.toFixed(1) : "0.0"} / ${this.stats.maxFPS.toFixed(1)} / ${this.stats.avgFPS.toFixed(1)}`);
-        ImGui.PlotLines("##FPS", this.stats.history, this.HISTORY_SIZE, this.stats.historyOffset, "FPS", 0.0, Math.max(this.stats.maxFPS * 1.2, 60.0), new ImVec2(300.0, 80.0));
+        this.drawHistory(300.0, 80.0);
     }
 
     public wantCaptureKeyboard()
@@ -171,6 +171,41 @@ export class Overlay
         this.stats.history.fill(0.0);
         this.stats.historyOffset = 0;
         this.stats.historySampleAccumulator = 0.0;
+    }
+
+    private drawHistory(width: number, height: number)
+    {
+        // Code
+        const history = this.stats.history;
+        const scaleMax = Math.max(this.stats.maxFPS * 1.2, 60.0);
+
+        const origin = ImGui.GetCursorScreenPos();
+        const x0 = origin.x;
+        const y0 = origin.y;
+        const drawList = ImGui.GetWindowDrawList();
+
+        // Background
+        drawList.AddRectFilled(new ImVec2(x0, y0), new ImVec2(x0 + width, y0 + height), ImGui.GetColorU32(ImGuiCol.FrameBg));
+
+        const point = (i: number) =>
+        {
+            const fps = history[(this.stats.historyOffset + i) % this.HISTORY_SIZE];
+            return new ImVec2(
+                x0 + (i / (this.HISTORY_SIZE - 1)) * width,
+                y0 + height * (1.0 - Math.min(fps / scaleMax, 1.0))
+            );
+        };
+
+        const lineColor = ImGui.GetColorU32(ImGuiCol.PlotLines);
+        let previous = point(0);
+        for (let i = 1; i < this.HISTORY_SIZE; i++)
+        {
+            const current = point(i);
+            drawList.AddLine(previous, current, lineColor, 1.0);
+            previous = current;
+        }
+
+        ImGui.Dummy(new ImVec2(width, height));
     }
 
     //! Widgets

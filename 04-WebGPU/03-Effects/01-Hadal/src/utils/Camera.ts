@@ -12,10 +12,10 @@ export class Camera
     public MOUSE_SENSITIVITY;
     public MAX_PITCH;
 
-    public position;
-    public yaw;
-    public pitch;
-    public speed;
+    private position;
+    private yaw;
+    private pitch;
+    private speed;
 
     private pressedKeys;
     private bMouseLook;
@@ -30,7 +30,7 @@ export class Camera
         this.position = vec3.create();
         this.yaw = 0.0;
         this.pitch = 0.0;
-        this.speed = 3.0;
+        this.speed = 20.0;
 
         this.pressedKeys = new Set<string>();
         this.bMouseLook = false;
@@ -63,10 +63,10 @@ export class Camera
         const move = vec3.create();
         if (this.pressedKeys.has("KeyW")) vec3.add(move, move, forward);
         if (this.pressedKeys.has("KeyS")) vec3.sub(move, move, forward);
-        if (this.pressedKeys.has("KeyD")) vec3.add(move, move, right);
-        if (this.pressedKeys.has("KeyA")) vec3.sub(move, move, right);
-        if (this.pressedKeys.has("Space")) vec3.add(move, move, up);
-        if (this.pressedKeys.has("KeyC")) vec3.sub(move, move, up);
+        if (this.pressedKeys.has("KeyD") || this.pressedKeys.has("ArrowRight")) vec3.add(move, move, right);
+        if (this.pressedKeys.has("KeyA") || this.pressedKeys.has("ArrowLeft")) vec3.sub(move, move, right);
+        if (this.pressedKeys.has("ArrowUp")) vec3.add(move, move, up);
+        if (this.pressedKeys.has("ArrowDown")) vec3.sub(move, move, up);
 
         if (vec3.length(move) > 0.0)
         {
@@ -77,6 +77,33 @@ export class Camera
 
         const target = vec3.add(vec3.create(), this.position, forward);
         mat4.lookAt(viewMatrix, this.position, target, up);
+    }
+
+    public look(dx: number, dy: number)
+    {
+        // Code
+        this.yaw += dx * this.MOUSE_SENSITIVITY;
+        this.pitch -= dy * this.MOUSE_SENSITIVITY;
+        this.pitch = Math.max(-this.MAX_PITCH, Math.min(this.MAX_PITCH, this.pitch));
+    }
+
+    public changeSpeed(dt: number)
+    {
+        // Code
+        this.speed *= Math.pow(1.15, -Math.sign(dt));
+        this.speed = Math.max(0.1, Math.min(100.0, this.speed));
+    }
+
+    public getPosition()
+    {
+        // Code
+        return this.position;
+    }
+
+    public getSpeed()
+    {
+        // Code
+        return this.speed;
     }
 
     public addKeys(eventCode: KeyboardEvent["code"])
