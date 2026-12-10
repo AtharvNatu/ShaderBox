@@ -55,6 +55,8 @@ type TextureSlot = (typeof TEXTURE_SLOTS)[number];
 type GltfInterpolation = "STEP" | "LINEAR" | "CUBICSPLINE";
 type GltfTargetPath = "translation" | "rotation" | "scale" | "weights";
 
+const SAMPLED_SLOTS: ReadonlySet<TextureSlot> = new Set<TextureSlot>(["baseColor", "occlusion", "emissive"]);
+
 //* Interface Declarations
 interface GltfSamplerInfo
 {
@@ -319,10 +321,10 @@ class MaterialTable
 
         return [
             c * sx,
-            s * sy,
+            -s * sy,
             ox,
             set,
-            -s * sx,
+            s * sx,
             c * sy,
             oy,
             0
@@ -1537,7 +1539,8 @@ export class GltfModel
 
                 for (const [slot, key] of TEXTURE_SLOTS.entries())
                 {
-                    const ref = material.maps[key];
+                    // const ref = material.maps[key];
+                    const ref = SAMPLED_SLOTS.has(key) ? material.maps[key] : null;
                     const srgb = key === "baseColor" || key === "emissive";
                     entries.push(
                         {
